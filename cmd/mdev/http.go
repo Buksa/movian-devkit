@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
@@ -29,9 +27,6 @@ type client struct{ *http.Client }
 func newClient() client {
 	tr := &http.Transport{
 		Proxy:                  nil,
-		DialContext:            (&net.Dialer{Timeout: 3 * time.Second}).DialContext,
-		TLSHandshakeTimeout:    3 * time.Second,
-		ResponseHeaderTimeout:  5 * time.Second,
 		MaxResponseHeaderBytes: 32 << 10,
 		DisableCompression:     true,
 	}

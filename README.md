@@ -24,7 +24,7 @@ On Windows, build with `go build -o mdev.exe ./cmd/mdev`, copy the example with 
 | `legacy --config FILE --target NAME -- ARGS...` | Runs your explicitly configured executable with untouched arguments and standard streams. Runs in your current directory. |
 | `--version` | Prints the DevKit version. |
 
-Successful native commands emit one JSON value on stdout. Errors go to stderr; exit code 2 is usage/configuration, 1 is a failed operation, and 0 is success. Legacy returns the delegated program's normal exit code and writes no wrapper output on normal execution. The delegated program keeps its own dependencies and side effects.
+Successful native commands emit one JSON value on stdout. Errors go to stderr; exit code 2 is usage/configuration, 1 is a failed operation, and 0 is success. Legacy preserves the delegated program's normal exit code and emits no wrapper output on normal execution. On terminal Ctrl+C, the wrapper waits for the child to handle the interrupt and finish its own cleanup. If the child instead exits due to a signal (or the Windows Ctrl+C exit status), the wrapper exits with 130. The delegated program keeps its own dependencies and side effects.
 
 ## Targets and witnesses
 

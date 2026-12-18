@@ -10,11 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
+	"runtime"
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 const usage = `mdev ` + version + `
 Usage:
@@ -109,26 +109,31 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		if t.LegacyExecutable == "" {
 			return usageError(errors.New("target does not configure legacy_executable"))
 		}
-		exe, err := filepath.EvalSymlinks(t.LegacyExecutable)
-		if err != nil {
-			return fail(fmt.Errorf("resolve legacy executable: %w", err))
-		}
 		self, err := os.Executable()
 		if err == nil {
 			selfInfo, selfErr := os.Stat(self)
-			exeInfo, exeErr := os.Stat(exe)
+			exeInfo, exeErr := os.Stat(t.LegacyExecutable)
 			if selfErr == nil && exeErr == nil && os.SameFile(selfInfo, exeInfo) {
 				return usageError(errors.New("legacy_executable points to this mdev"))
 			}
 		}
 		// Pass the original spelling so a shim that uses argv[0] for its
 		// own location can retain its normal behavior.
-		p := exec.CommandContext(ctx, t.LegacyExecutable, delegateArgs...)
+		// A terminal interrupt is delivered to the child as well. Do not
+		// turn cancellation of the parent context into SIGKILL of the child:
+		// the delegated executable is responsible for its own cleanup.
+		p := exec.Command(t.LegacyExecutable, delegateArgs...)
 		p.Stdin, p.Stdout, p.Stderr = stdin, stdout, stderr
 		if err := p.Run(); err != nil {
 			var exit *exec.ExitError
-			if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-				return exit.ExitCode()
+			if errors.As(err, &exit) {
+				code := exit.ExitCode()
+				// Windows may report Ctrl-C as STATUS_CONTROL_C_EXIT, not
+				// as a signal. On Unix a signaled child is not a normal exit.
+				if !exit.Exited() || (runtime.GOOS == "windows" && uint32(code) == 0xc000013a) {
+					return 130
+				}
+				return code
 			}
 			return fail(fmt.Errorf("legacy executable: %w", err))
 		}

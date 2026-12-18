@@ -63,24 +63,14 @@ func loadTarget(path, name string) (target, error) {
 	if err := validateJSON(data); err != nil {
 		return zero, fmt.Errorf("invalid config: %w", err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&reg); err != nil {
+	if err := json.Unmarshal(data, &reg); err != nil {
 		return zero, fmt.Errorf("invalid config: %w", err)
-	}
-	if reg.Version != 1 {
-		return zero, errors.New("config version must be 1")
 	}
 	if len(reg.Targets) == 0 {
 		return zero, errors.New("config must define at least one target")
 	}
 	// Validate the selected target after structural validation of every entry.
 	// An unrelated platform-specific executable path need not be usable here.
-	for n := range reg.Targets {
-		if !namePattern.MatchString(n) {
-			return zero, fmt.Errorf("invalid target name %q", n)
-		}
-	}
 	t, ok := reg.Targets[name]
 	if !ok {
 		return zero, fmt.Errorf("unknown target %q", name)

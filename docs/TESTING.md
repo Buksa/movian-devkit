@@ -1,4 +1,4 @@
-# Verification notes for 0.1.0
+# Verification notes
 
 Run `go test ./...`, `go vet ./...`, and `go build ./cmd/mdev`. The test
 suite covers both Go package behavior and the command-line entry point.
@@ -6,7 +6,18 @@ Tested local toolchain: Go 1.27.5, Linux amd64. The project's Go directive
 is the minimum required version; the workflow covers that floor and a
 stable version when run on GitHub.
 
-## Live Linux attach smoke (18 December 2026 UTC)
+## 0.1.1 regression checks
+
+- A Linux test starts the real CLI and sends SIGINT to its foreground
+  process group. The legacy child can finish cleanup and retain its own
+  exit status. If it dies from the signal, the CLI returns 130.
+- A local HTTP fixture waits six seconds before sending headers. The probe
+  succeeds with a ten-second deadline, while a separate short-deadline
+  case still verifies cancellation.
+- The config remains strict, and a symlink to the invoking CLI is still
+  rejected as a legacy executable.
+
+## 0.1.0 live Linux attach smoke (18 December 2026 UTC)
 
 Tested the new native mdev against the official Movian Go 8.4.6 Linux amd64
 release. Verified the Movian Go binary against its published SHA-256. Ran

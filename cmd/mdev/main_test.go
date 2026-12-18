@@ -176,6 +176,28 @@ func TestRedirectNotFollowedAndDeadline(t *testing.T) {
 	}
 }
 
+func TestExtendedDeadlineAllowsSlowResponseHeaders(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == navURLPath {
+			delay := time.NewTimer(6 * time.Second)
+			defer delay.Stop()
+			select {
+			case <-delay.C:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		fixture(w, r)
+	}))
+	defer s.Close()
+
+	out, _ := cli(t, 0, "probe", "--timeout", "10s", "--config",
+		configFile(t, target{Runtime: "movian-go", URL: s.URL}), "--target", "tv")
+	if !strings.Contains(out, `"navigation_type":"home"`) {
+		t.Fatal(out)
+	}
+}
+
 func TestStrictConfig(t *testing.T) {
 	valid := `{"version":1,"targets":{"tv":{"runtime":"movian-go","url":"http://127.0.0.1:42000"}}}`
 	for _, s := range []string{
@@ -189,6 +211,8 @@ func TestStrictConfig(t *testing.T) {
 		strings.Replace(valid, `"version":1`, `"version":2`, 1),
 		strings.Replace(valid, `"version":1`, `"version":1,"version":1`, 1),
 		strings.Replace(valid, `"version":1`, `"Version":1`, 1),
+		strings.Replace(valid, `"tv"`, `".invalid"`, 1),
+		`{"version":1,"targets":{}}`,
 		strings.Replace(valid, `"runtime":"movian-go"`, `"runtime":"movian-go","expected_properties":{"global/test":"1","global/test":"2"}`, 1),
 		strings.Replace(valid, `"runtime":"movian-go"`, `"runtime":"movian-go","expected_properties":{"global/test":"(void)"}`, 1),
 		strings.Replace(valid, `"runtime":"movian-go"`, `"runtime":"movian-go","expected_properties":{"global/test":1}`, 1),
@@ -225,7 +249,8 @@ func TestLegacyForwarding(t *testing.T) {
 	}
 }
 
-func TestEntryPoint(t *testing.T) {
+func buildTestMdev(t *testing.T) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("build and invoke application")
 	}
@@ -233,10 +258,15 @@ func TestEntryPoint(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
-	b := exec.Command("go", "build", "-o", binary, ".")
+	b := exec.Command("go", "build", "-buildvcs=false", "-o", binary, ".")
 	if output, err := b.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, output)
 	}
+	return binary
+}
+
+func TestEntryPoint(t *testing.T) {
+	binary := buildTestMdev(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second*5)
 	defer cancel()
 	s := httptest.NewServer(http.HandlerFunc(fixture))

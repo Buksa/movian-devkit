@@ -22,7 +22,9 @@ and types. This repository does not vendor a Movian runtime or SDK code.
    identity. For a future plugin smoke test, verify an expected transition,
    not simply a nonempty property.
 4. **Legacy adapter:** forward commands only to an explicitly configured
-   legacy executable. Preserve argv, streams and exit code. The old SDK
+   legacy executable. Preserve argv, streams and normal exit code. The child
+   handles terminal Ctrl+C in the same process group; parent cancellation
+   must not force-kill it before cleanup. Report a signal exit as 130. The old SDK
    still owns core/types resolution. Child Python/Bash/runtime prerequisites
    still apply to delegated commands, not to native probe and prop.
 
