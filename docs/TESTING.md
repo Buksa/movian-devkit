@@ -1,0 +1,37 @@
+# Verification notes for 0.1.0
+
+Run `go test ./...`, `go vet ./...`, and `go build ./cmd/mdev`. The test
+suite covers both Go package behavior and the command-line entry point.
+Tested local toolchain: Go 1.27.5, Linux amd64. The project's Go directive
+is the minimum required version; the workflow covers that floor and a
+stable version when run on GitHub.
+
+## Live Linux attach smoke (18 December 2026 UTC)
+
+Tested the new native mdev against the official Movian Go 8.4.6 Linux amd64
+release. Verified the Movian Go binary against its published SHA-256. Ran
+with Xvfb/llvmpipe in an isolated network namespace with only loopback and
+temporary home, persistent and cache directories. The test runner, not
+mdev, owned the Movian processes and matched ports to their socket inodes.
+
+| Scenario | Observed result |
+| --- | --- |
+| Movian Go on 42000 | probe matched the configured witnesses; prop returned page:home |
+| Unknown property on Movian Go | mdev failed; Movian itself returned HTTP 200 and (void) |
+| Foreign HTML server on 42000 | mdev failed even though the server returned HTTP 200 |
+| Movian Go with 42000 occupied | Movian chose a fallback port; explicit attach there passed |
+| Cleanup | Only the test runner's isolated instances were stopped |
+
+The two witness properties were
+`global/navigators/current/currentpage/url` = `page:home` and
+`global/navigators/current/currentpage/model/type` = `home`.
+These are suitable for this fixture on the home screen, not for all
+sessions or for proving device/build identity.
+
+To repeat against your own **disposable** Movian Go instance, explicitly
+set the correct loopback port and navigate to its home page before using
+the example witnesses. Keep the legacy and native executable paths
+distinct. Do not use a control endpoint exposed to the public internet.
+No native startup/session ownership, plugin install/reload, STPP, playback,
+or M7 device result is implied. Windows/macOS binaries are cross-built
+unless separately described as run-tested.

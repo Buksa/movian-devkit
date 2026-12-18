@@ -1,0 +1,185 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"time"
+)
+
+const version = "0.1.0"
+
+const usage = `mdev ` + version + `
+Usage:
+  mdev doctor --config FILE --target NAME
+  mdev probe --config FILE --target NAME
+  mdev prop --config FILE --target NAME [--allow-unverified] global/PATH
+  mdev legacy --config FILE --target NAME -- [ARG...]
+  mdev --version
+
+Native commands attach to explicitly configured targets. doctor validates
+configuration without connecting; probe checks read-only HTTP properties.
+prop requires a configured property witness unless --allow-unverified is
+explicitly supplied. Use -h for command options.
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	usageError := func(err error) int { fmt.Fprintln(stderr, "mdev:", err); return 2 }
+	fail := func(err error) int { fmt.Fprintln(stderr, "mdev:", err); return 1 }
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		fmt.Fprint(stdout, usage)
+		return 0
+	case "--version", "version":
+		if len(args) != 1 {
+			return usageError(errors.New("version takes no arguments"))
+		}
+		fmt.Fprintln(stdout, version)
+		return 0
+	case "doctor", "probe", "prop", "legacy":
+	default:
+		return usageError(fmt.Errorf("unknown command %q; see mdev --help", args[0]))
+	}
+	cmd := args[0]
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfg := fs.String("config", "", "path to the versioned JSON registry")
+	name := fs.String("target", "", "explicit target name")
+	timeout := 5 * time.Second
+	unverified := false
+	if cmd == "probe" || cmd == "prop" {
+		fs.DurationVar(&timeout, "timeout", timeout, "total HTTP operation deadline (maximum 30s)")
+	}
+	if cmd == "prop" {
+		fs.BoolVar(&unverified, "allow-unverified", false, "allow read without a configured matching property witness")
+	}
+	parse, delegateArgs := args[1:], []string(nil)
+	if cmd == "legacy" {
+		for i, arg := range parse {
+			if arg == "--" {
+				parse, delegateArgs = parse[:i], parse[i+1:]
+				break
+			}
+		}
+	}
+	if err := fs.Parse(parse); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *cfg == "" || *name == "" {
+		return usageError(errors.New("--config and --target are required"))
+	}
+	if timeout <= 0 || timeout > 30*time.Second {
+		return usageError(errors.New("--timeout must be greater than 0 and no more than 30s"))
+	}
+	if cmd == "prop" {
+		if fs.NArg() != 1 || !validPropPath(fs.Arg(0)) {
+			return usageError(errors.New("prop requires a valid global/... property path"))
+		}
+	} else if fs.NArg() != 0 {
+		return usageError(errors.New("unexpected arguments; legacy arguments must follow --"))
+	}
+	if cmd == "legacy" && delegateArgs == nil {
+		return usageError(errors.New("legacy requires -- before delegated arguments"))
+	}
+	t, err := loadTarget(*cfg, *name)
+	if err != nil {
+		return usageError(err)
+	}
+	if cmd == "legacy" {
+		if t.LegacyExecutable == "" {
+			return usageError(errors.New("target does not configure legacy_executable"))
+		}
+		exe, err := filepath.EvalSymlinks(t.LegacyExecutable)
+		if err != nil {
+			return fail(fmt.Errorf("resolve legacy executable: %w", err))
+		}
+		self, err := os.Executable()
+		if err == nil {
+			selfInfo, selfErr := os.Stat(self)
+			exeInfo, exeErr := os.Stat(exe)
+			if selfErr == nil && exeErr == nil && os.SameFile(selfInfo, exeInfo) {
+				return usageError(errors.New("legacy_executable points to this mdev"))
+			}
+		}
+		// Pass the original spelling so a shim that uses argv[0] for its
+		// own location can retain its normal behavior.
+		p := exec.CommandContext(ctx, t.LegacyExecutable, delegateArgs...)
+		p.Stdin, p.Stdout, p.Stderr = stdin, stdout, stderr
+		if err := p.Run(); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+				return exit.ExitCode()
+			}
+			return fail(fmt.Errorf("legacy executable: %w", err))
+		}
+		return 0
+	}
+	if cmd == "doctor" {
+		return encode(stdout, stderr, map[string]any{
+			"target": *name, "runtime": t.Runtime, "configured_url": t.URL,
+			"property_witness_configured": t.hasWitness(),
+			"legacy_configured":           t.LegacyExecutable != "",
+			"native_http_candidate":       t.URL != "",
+			"connection_attempted":        false,
+		})
+	}
+	if t.URL == "" {
+		return usageError(errors.New("native commands require a configured url"))
+	}
+	if cmd == "prop" && !t.hasWitness() && !unverified {
+		return usageError(errors.New("configure expected_properties or expected_system_name, or explicitly pass --allow-unverified"))
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	c := newClient()
+	defer c.CloseIdleConnections()
+	status, err := c.probe(ctx, *name, t)
+	if err != nil {
+		return fail(err)
+	}
+	if cmd == "probe" {
+		return encode(stdout, stderr, status)
+	}
+	p, err := c.prop(ctx, t.URL, fs.Arg(0))
+	if err != nil {
+		return fail(err)
+	}
+	if !p.hasValue() && !p.isDirectory() {
+		return fail(fmt.Errorf("property %q is empty or has no readable value", fs.Arg(0)))
+	}
+	p.Path = fs.Arg(0)
+	if !status.RuntimeAttested {
+		fmt.Fprintln(stderr, "mdev: property returned by the configured endpoint; physical device and Movian runtime are not authenticated")
+	}
+	return encode(stdout, stderr, p)
+}
+
+func encode(stdout, stderr io.Writer, result any) int {
+	e := json.NewEncoder(stdout)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(result); err != nil {
+		fmt.Fprintln(stderr, "mdev: write result:", err)
+		return 1
+	}
+	return 0
+}

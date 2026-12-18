@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "targets": {
+    "local-go": {
+      "runtime": "movian-go",
+      "url": "http://127.0.0.1:42000"
+    },
+    "m6-legacy": {
+      "runtime": "movian6",
+      "legacy_executable": "/absolute/path/to/the/existing/mdev"
+    }
+  }
+}

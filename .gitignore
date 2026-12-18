@@ -1,0 +1,7 @@
+/out/
+/dist/
+/mdev
+/mdev.exe
+/mdev.local.json
+*.bundle
+/mdev.json
