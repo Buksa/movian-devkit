@@ -31,7 +31,13 @@ func TestLegacySignalShim(t *testing.T) {
 	if err := os.WriteFile(args[0], []byte("ready"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	<-interrupts // For the unhandled case, the OS terminates this process.
+	// Keep a live timer so the runtime cannot terminate the unhandled
+	// fixture as deadlocked before its parent sends the signal.
+	select {
+	case <-interrupts:
+	case <-time.After(12 * time.Second):
+		t.Fatal("test interrupt did not arrive")
+	}
 	time.Sleep(300 * time.Millisecond)
 	if err := os.WriteFile(args[1], []byte("cleaned"), 0600); err != nil {
 		t.Fatal(err)

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const version = "0.1.1"
+const version = "0.2.0-dev"
 
 const usage = `mdev ` + version + `
 Usage:
@@ -22,6 +22,13 @@ Usage:
   mdev probe --config FILE --target NAME
   mdev prop --config FILE --target NAME [--allow-unverified] global/PATH
   mdev legacy --config FILE --target NAME -- [ARG...]
+  mdev core [--core DIR]
+  mdev core-doctor [--core DIR]
+  mdev run|stop [options]
+  mdev open|key|shot|props|log|reload|watch|preview [options]
+  mdev viewdoc|types|typefloor [options]
+  mdev agent|diag|stpp|smoke|lsp|metadata [command/options]
+  mdev x11 key|move|drag|wheel [options]
   mdev --version
 
 Native commands attach to explicitly configured targets. doctor validates
@@ -43,7 +50,27 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
+	for _, dispatch := range []func(context.Context, []string, io.Writer, io.Writer) (int, bool){
+		runSDKCommand, runProtocolCommand, runSmokeCommand, runMetadataCommand,
+	} {
+		if code, handled := dispatch(ctx, args, stdout, stderr); handled {
+			return code
+		}
+	}
+	if code, handled := runLSPCommand(ctx, args, stdin, stdout, stderr); handled {
+		return code
+	}
 	switch args[0] {
+	case "run", "stop":
+		return runRuntimeSession(ctx, args, stdout, stderr)
+	case "open", "key", "shot", "props", "log", "reload":
+		return runRuntime(ctx, args, stdout, stderr)
+	case "watch", "preview":
+		return runRuntimeViews(ctx, args, stdout, stderr)
+	case "x11":
+		return runX11(ctx, args, stdout, stderr)
+	case "core", "core-doctor":
+		return runCoreCommand(args, stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0

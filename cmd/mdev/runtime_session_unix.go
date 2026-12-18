@@ -1,0 +1,259 @@
+//go:build unix
+
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+type runtimePluginFlags []string
+
+func (p *runtimePluginFlags) String() string     { return strings.Join(*p, ",") }
+func (p *runtimePluginFlags) Set(v string) error { *p = append(*p, v); return nil }
+
+type runtimeControl struct {
+	Address string `json:"address"`
+	Token   string `json:"token"`
+}
+
+func (c runtimeControl) request() string { return "mdev-stop-v1 " + c.Token + "\n" }
+
+// A foreground supervisor can signal only its own exec.Cmd. The stop client
+// never reads a PID file or sends a signal.
+func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) int {
+	fail := func(e error) int { fmt.Fprintln(errs, "mdev:", e); return 1 }
+	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	f.SetOutput(errs)
+	if args[0] == "stop" {
+		socket := f.String("socket", "", "socket printed by mdev run")
+		if e := f.Parse(args[1:]); e != nil {
+			if errors.Is(e, flag.ErrHelp) {
+				return 0
+			}
+			return 2
+		}
+		if f.NArg() != 0 || !filepath.IsAbs(*socket) || filepath.Base(*socket) != "control.json" {
+			return 2
+		}
+		info, e := os.Stat(filepath.Dir(*socket))
+		if e != nil {
+			return fail(e)
+		}
+		if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return fail(errors.New("control socket must be in a private session directory"))
+		}
+		raw, e := runtimeReadBounded(*socket, 1024)
+		if e != nil {
+			return fail(e)
+		}
+		var descriptor runtimeControl
+		if e = json.Unmarshal(raw, &descriptor); e != nil {
+			return fail(e)
+		}
+		host, port, e := net.SplitHostPort(descriptor.Address)
+		token, tokenErr := hex.DecodeString(descriptor.Token)
+		if e != nil || host != "127.0.0.1" || port == "" || tokenErr != nil || len(token) != 32 {
+			return fail(errors.New("invalid private loopback control descriptor"))
+		}
+		conn, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", descriptor.Address)
+		if e != nil {
+			return fail(e)
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(9 * time.Second))
+		if _, e = io.WriteString(conn, descriptor.request()); e != nil {
+			return fail(e)
+		}
+		reply, e := io.ReadAll(io.LimitReader(conn, 128))
+		if e != nil {
+			return fail(e)
+		}
+		if string(reply) != "stopped\n" {
+			return fail(errors.New("supervisor did not confirm stop"))
+		}
+		return encode(out, errs, map[string]any{"stopped": true})
+	}
+	binary := f.String("binary", "", "absolute Movian executable")
+	skin := f.String("skin", "", "skin directory")
+	libav := f.Bool("libav-log", false, "pass --libav-log")
+	language := f.String("language", "", "core UI language (English: en)")
+	langDir := f.String("lang-dir", "", "directory containing core .lang files")
+	dev := f.String("dev-flags", "", "comma-separated core development settings")
+	var plugins, specs runtimePluginFlags
+	f.Var(&specs, "plugin-setting", "PLUGIN:GROUP:KEY=VALUE (repeatable)")
+	f.Var(&plugins, "plugin", "plugin dev directory (repeatable)")
+	f.Var(&plugins, "p", "plugin dev directory (repeatable)")
+	if e := f.Parse(args[1:]); e != nil {
+		if errors.Is(e, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if !filepath.IsAbs(*binary) || f.NArg() > 1 {
+		return 2
+	}
+	for i, p := range plugins {
+		absolute, e := filepath.Abs(p)
+		if e != nil {
+			return fail(e)
+		}
+		st, e := os.Stat(absolute)
+		if e != nil {
+			return fail(e)
+		}
+		if !st.IsDir() {
+			return fail(errors.New("plugin must be a directory"))
+		}
+		plugins[i] = absolute
+	}
+	if *skin != "" {
+		absolute, e := filepath.Abs(*skin)
+		if e != nil {
+			return fail(e)
+		}
+		st, e := os.Stat(absolute)
+		if e != nil {
+			return fail(e)
+		}
+		if !st.IsDir() {
+			return fail(errors.New("skin must be a directory"))
+		}
+		*skin = absolute
+	}
+	plans, e := runtimeSeedPlan(*binary, *language, *langDir, *dev, plugins, specs)
+	if e != nil {
+		return fail(e)
+	}
+	root, e := os.MkdirTemp("", "mdev-session-")
+	if e != nil {
+		return fail(e)
+	}
+	persistent, cache, socket, log := filepath.Join(root, "persistent"), filepath.Join(root, "cache"), filepath.Join(root, "control.json"), filepath.Join(root, "movian.log")
+	for _, d := range []string{persistent, cache} {
+		if e = os.Mkdir(d, 0700); e != nil {
+			return fail(e)
+		}
+	}
+	if e = runtimeWriteSeeds(persistent, plans); e != nil {
+		return fail(e)
+	}
+	listener, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return fail(e)
+	}
+	defer listener.Close()
+	var entropy [32]byte
+	if _, e = rand.Read(entropy[:]); e != nil {
+		return fail(e)
+	}
+	descriptor := runtimeControl{Address: listener.Addr().String(), Token: hex.EncodeToString(entropy[:])}
+	data, e := json.Marshal(descriptor)
+	if e != nil {
+		return fail(e)
+	}
+	if e = os.WriteFile(socket, data, 0600); e != nil {
+		return fail(e)
+	}
+	defer os.Remove(socket)
+	expectedRequest := []byte(descriptor.request())
+	logFile, e := os.OpenFile(log, os.O_WRONLY|os.O_EXCL|os.O_CREATE, 0600)
+	if e != nil {
+		return fail(e)
+	}
+	defer logFile.Close()
+	argv := []string{"-d", "--disable-upgrades", "--persistent", persistent, "--cache", cache}
+	for _, plugin := range plugins {
+		argv = append(argv, "-p", plugin)
+	}
+	if *skin != "" {
+		argv = append(argv, "--skin", *skin)
+	}
+	if *libav {
+		argv = append(argv, "--libav-log")
+	}
+	if f.NArg() == 1 {
+		if strings.HasPrefix(f.Arg(0), "-") {
+			return 2
+		}
+		argv = append(argv, f.Arg(0))
+	}
+	process := exec.Command(*binary, argv...)
+	process.Stdout, process.Stderr = logFile, logFile
+	// Separate group so terminal Ctrl-C reaches this supervisor once, which
+	// then directs shutdown to its own child process.
+	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if e = process.Start(); e != nil {
+		return fail(e)
+	}
+	wait := make(chan error, 1)
+	go func() { wait <- process.Wait() }()
+	request := make(chan net.Conn, 1)
+	closed := make(chan struct{})
+	defer close(closed)
+	go func() {
+		for {
+			conn, e := listener.Accept()
+			if e != nil {
+				return
+			}
+			conn.SetReadDeadline(time.Now().Add(time.Second))
+			b := make([]byte, len(expectedRequest))
+			_, e = io.ReadFull(conn, b)
+			if e != nil || subtle.ConstantTimeCompare(b, expectedRequest) != 1 {
+				conn.Close()
+				continue
+			}
+			select {
+			case request <- conn:
+			case <-closed:
+				conn.Close()
+			}
+			return
+		}
+	}()
+	status := encode(out, errs, map[string]any{"started": true, "ready_verified": false, "log": log, "socket": socket, "profile": persistent})
+	if status == 0 {
+		select {
+		case e = <-wait:
+			if e != nil {
+				return fail(e)
+			}
+			return 0
+		case <-ctx.Done():
+		case conn := <-request:
+			defer conn.Close()
+			defer func() {
+				if status == 0 {
+					conn.SetWriteDeadline(time.Now().Add(time.Second))
+					io.WriteString(conn, "stopped\n")
+				}
+			}()
+		}
+	}
+	if e = process.Process.Signal(os.Interrupt); e != nil && !errors.Is(e, os.ErrProcessDone) {
+		status = fail(e)
+	}
+	select {
+	case <-wait:
+		return status
+	case <-time.After(5 * time.Second):
+		_ = process.Process.Kill()
+		<-wait
+		return status
+	}
+}

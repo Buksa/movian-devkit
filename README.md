@@ -67,3 +67,12 @@ There is no runtime launch/stop, plugin installation, reload, screenshot, STPP/M
 go test ./...
 go vet ./...
 ```
+
+## Native port preview (0.2.0-dev)
+
+This branch extends the Go binary with native runtime control, diagnostics,
+STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
+not invoke Python as a fallback. The explicit `legacy` bridge stays available
+for commands and flags that have not reached parity. This is a development
+preview, **not** a complete replacement for the old toolchain. See
+[the port ledger](docs/PYTHON-PORT.md) for commands and known differences.
