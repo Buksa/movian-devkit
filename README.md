@@ -207,4 +207,4 @@ a compiled-in default.
 
 ## License
 
-GPL-3.0-or-later, the same license as the Movian core this tool ports from. See `LICENSE`.
+MIT. See `LICENSE`. Earlier commits on `main` (936fbb2 to the commit before this one) and release `v0.2.0-dev.8` were also offered under GPL-3.0-or-later. Release binaries include the Go standard library and runtime, under Go's BSD-3-Clause license and patent grant (`GO-LICENSE`, `GO-PATENTS` in each release).
