@@ -17,10 +17,12 @@ import (
 )
 
 type checkRecord struct {
-	File  string `json:"file"`
-	OK    bool   `json:"ok"`
-	Line  int    `json:"line"`
-	Error string `json:"error,omitempty"`
+	File      string `json:"file"`
+	Input     string `json:"input"`
+	OK        bool   `json:"ok"`
+	Line      int    `json:"line"`
+	Error     string `json:"error,omitempty"`
+	Duplicate bool   `json:"duplicate,omitempty"`
 }
 
 func runCheck(ctx context.Context, args []string, out, errs io.Writer) int {
@@ -47,6 +49,7 @@ func runCheck(ctx context.Context, args []string, out, errs io.Writer) int {
 	coreOpt := flags.String("core", os.Getenv("MOVIAN_CORE"), "Movian core checkout")
 	analyzerOpt := flags.String("analyzer", "", "movian-analyze executable")
 	asJSON := flags.Bool("json", false, "emit one JSON record per file")
+	allowEmpty := flags.Bool("allow-empty", false, "succeed when discovery finds no files")
 	var skin string
 	ext := ".js"
 	if kind == "views" {
@@ -63,6 +66,29 @@ func runCheck(ctx context.Context, args []string, out, errs io.Writer) int {
 	if err != nil {
 		return usageError(err)
 	}
+	files := flags.Args()
+	if len(files) == 0 {
+		files, err = discoverCheckFiles(root, ext)
+		if err != nil {
+			return usageError(err)
+		}
+	}
+	if len(files) == 0 {
+		if *allowEmpty {
+			return 0
+		}
+		return usageError(fmt.Errorf("no %s files found under %s; pass files explicitly or use --allow-empty", ext, root))
+	}
+	for i, file := range files {
+		if filepath.Ext(file) != ext {
+			return usageError(fmt.Errorf("expected a %s file, got %q (options go before FILES)", ext, file))
+		}
+		files[i], err = filepath.Abs(file)
+		if err != nil {
+			return usageError(err)
+		}
+	}
+
 	core, analyzer, err := resolveAnalyzerPaths(*coreOpt, *analyzerOpt)
 	if err != nil {
 		return usageError(err)
@@ -83,39 +109,47 @@ func runCheck(ctx context.Context, args []string, out, errs io.Writer) int {
 		}
 		modeArgs = []string{"--check", "--root", root, "--skin", skin}
 	}
-	files := flags.Args()
-	if len(files) == 0 {
-		files, err = discoverCheckFiles(root, ext)
-		if err != nil {
-			return usageError(err)
-		}
-	}
-	for i, file := range files {
-		if filepath.Ext(file) != ext {
-			return usageError(fmt.Errorf("expected a %s file, got %q (options go before FILES)", ext, file))
-		}
-		files[i], err = filepath.Abs(file)
-		if err != nil {
-			return usageError(err)
-		}
-	}
 
 	enc := json.NewEncoder(out)
+	type diagnostic struct {
+		file string
+		line int
+		text string
+	}
+	seen := make(map[diagnostic]bool)
 	code := 0
 	for _, file := range files {
 		record, err := checkSource(ctx, analyzer, core, modeArgs, file)
 		if err != nil {
 			return usageError(fmt.Errorf("cannot launch movian-analyze: %w; check --core DIR or --analyzer FILE", err))
 		}
+		record.Input = file
 		if !record.OK {
 			code = 1
+			if kind == "views" {
+				record.File = checkDiagnosticPath(record.File)
+				key := diagnostic{record.File, record.Line, record.Error}
+				record.Duplicate = seen[key]
+				seen[key] = true
+				if record.Duplicate {
+					record.Error = ""
+				}
+			}
 		}
 		if *asJSON {
 			err = enc.Encode(record)
 		} else if record.OK {
-			_, err = fmt.Fprintf(out, "%s: OK\n", checkSingleLine(record.File))
+			_, err = fmt.Fprintf(out, "%s: OK\n", checkSingleLine(record.Input))
 		} else {
-			_, err = fmt.Fprintf(out, "%s:%d: %s\n", checkSingleLine(record.File), record.Line, checkSingleLine(record.Error))
+			// An include diagnostic names the included file, but the
+			// including input still failed. Report both without repeating
+			// the diagnostic when the include itself is checked later.
+			if record.Duplicate || record.File != record.Input {
+				_, err = fmt.Fprintf(out, "%s: FAIL\n", checkSingleLine(record.Input))
+			}
+			if err == nil && !record.Duplicate {
+				_, err = fmt.Fprintf(out, "%s:%d: %s\n", checkSingleLine(record.File), record.Line, checkSingleLine(record.Error))
+			}
 		}
 		if err != nil {
 			fmt.Fprintln(errs, "mdev check:", err)
@@ -128,77 +162,45 @@ func runCheck(ctx context.Context, args []string, out, errs io.Writer) int {
 	return code
 }
 
-// Keep one text record per source even if a diagnostic contains a newline.
+// Keep a diagnostic on one line even if it contains an embedded newline.
 func checkSingleLine(s string) string {
 	return strings.NewReplacer("\r", "\\r", "\n", "\\n").Replace(s)
 }
 
-func discoverCheckFiles(root, ext string) ([]string, error) {
-	tree := os.DirFS(root)
-	found := map[string]bool{}
-	dirs := []string{"views"}
-	if ext == ".js" {
-		dirs = []string{"lib", "vendor"}
-		top, err := fs.ReadDir(tree, ".")
-		if err != nil {
-			return nil, err
-		}
-		for _, ent := range top {
-			if ent.Type().IsRegular() && filepath.Ext(ent.Name()) == ext {
-				found[ent.Name()] = true
-			}
-		}
-		data, err := fs.ReadFile(tree, "plugin.json")
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		if err == nil {
-			var manifest struct{ File string }
-			if err := json.Unmarshal(data, &manifest); err != nil {
-				return nil, fmt.Errorf("plugin.json: %w", err)
-			}
-			if manifest.File != "" {
-				entry := filepath.Clean(filepath.FromSlash(manifest.File))
-				if !filepath.IsLocal(entry) || filepath.Ext(entry) != ext {
-					return nil, fmt.Errorf("plugin.json file must be a relative .js path, got %q", manifest.File)
-				}
-				path := filepath.ToSlash(entry)
-				skip := false
-				for _, part := range strings.Split(path, "/") {
-					skip = skip || part == "node_modules" || part == "test"
-				}
-				if !skip {
-					found[path] = true
-				}
-			}
+// The GLW preprocessor may name an included file as file:///path while
+// the analyzer names that same file directly when it is a top-level input.
+func checkDiagnosticPath(path string) string {
+	if strings.HasPrefix(path, "file:///") {
+		path = strings.TrimPrefix(path, "file://")
+		if filepath.VolumeName(filepath.FromSlash(path[1:])) != "" {
+			path = path[1:]
 		}
 	}
-	for _, dir := range dirs {
-		err := fs.WalkDir(tree, dir, func(path string, ent fs.DirEntry, err error) error {
-			if err != nil {
-				if path == dir && errors.Is(err, fs.ErrNotExist) {
-					return nil
-				}
-				return err
-			}
-			if ent.IsDir() && (ent.Name() == "node_modules" || ent.Name() == "test") {
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return path
+}
+
+func discoverCheckFiles(root, ext string) ([]string, error) {
+	var files []string
+	err := fs.WalkDir(os.DirFS(root), ".", func(path string, ent fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path != "." && ent.IsDir() {
+			name := ent.Name()
+			if strings.HasPrefix(name, ".") || name == "node_modules" || name == "test" || name == "tests" {
 				return fs.SkipDir
 			}
-			if ent.Type().IsRegular() && filepath.Ext(path) == ext {
-				found[path] = true
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
 		}
-	}
-	files := make([]string, 0, len(found))
-	for file := range found {
-		files = append(files, filepath.Join(root, filepath.FromSlash(file)))
-	}
+		if ent.Type().IsRegular() && filepath.Ext(path) == ext {
+			files = append(files, filepath.Join(root, filepath.FromSlash(path)))
+		}
+		return nil
+	})
 	sort.Strings(files)
-	return files, nil
+	return files, err
 }
 
 func checkSource(ctx context.Context, analyzer, core string, modeArgs []string, file string) (checkRecord, error) {

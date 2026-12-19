@@ -64,6 +64,10 @@ case "$file" in
   /*) ;;
   *) exit 7;;
 esac
+if grep -q include-broken "$file"; then
+  printf '{"file":"file://%s/views/row.view","line":2,"error":"Invalid token\\nnear input"}\n' "$CHECK_FIXTURE_ROOT"
+  exit 1
+fi
 if grep -q broken "$file"; then
   printf '{"file":"%s","line":2,"error":"Invalid token\\nnear input"}\n' "$file"
   exit 1
@@ -78,12 +82,16 @@ func TestCheckViewsCLI(t *testing.T) {
 	for path, body := range map[string]string{
 		"views/menu.view": "valid", "views/nested/view with spaces.view": "broken",
 		"views/test/not checked.view": "broken", "views/node_modules/not checked.view": "broken",
-		"top.view": "broken", "views/not js.js": "broken",
+		"top.view": "valid", "support/shelf/list.view": "valid", "views/not js.js": "broken",
+		"support/tests/skip.view": "broken", ".hidden/skip.view": "broken",
+		"support/.cache/skip.view": "broken",
 	} {
 		checkFixtureFile(t, filepath.Join(root, path), body, 0600)
 	}
 	out, errs := cli(t, 1, "check", "views")
-	want := filepath.Join(root, "views/menu.view") + ": OK\n" +
+	want := filepath.Join(root, "support/shelf/list.view") + ": OK\n" +
+		filepath.Join(root, "top.view") + ": OK\n" +
+		filepath.Join(root, "views/menu.view") + ": OK\n" +
 		filepath.Join(root, "views/nested/view with spaces.view") + `:2: Invalid token\nnear input` + "\n"
 	if out != want || errs != "" {
 		t.Fatalf("stdout=%q want=%q stderr=%q", out, want, errs)
@@ -108,13 +116,15 @@ func TestCheckJSCLI(t *testing.T) {
 		"boot.js": "valid", "lib/ok.js": "valid", "lib/sub/ok.js": "valid",
 		"vendor/sub/bad.js": "broken", "vendor/test/skip.js": "broken",
 		"lib/node_modules/skip.js": "broken", "test/skip.js": "broken",
-		"other/ignore.js": "broken", "views/ignore.view": "broken",
+		"other/check.js": "valid", "views/ignore.view": "broken",
+		"other/tests/skip.js": "broken", "other/.cache/skip.js": "broken",
+		".hidden/skip.js": "broken",
 	} {
 		checkFixtureFile(t, filepath.Join(root, path), body, 0600)
 	}
 	out, errs := cli(t, 1, "check", "js", "--json", "--analyzer", "alternate analyzer")
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	want := []string{"boot.js", "lib/ok.js", "lib/sub/ok.js", "source/main.js", "vendor/sub/bad.js"}
+	want := []string{"boot.js", "lib/ok.js", "lib/sub/ok.js", "other/check.js", "source/main.js", "vendor/sub/bad.js"}
 	if len(lines) != len(want) || errs != "" {
 		t.Fatalf("stdout=%s stderr=%q", out, errs)
 	}
@@ -124,12 +134,12 @@ func TestCheckJSCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		bad := i == len(want)-1
-		if record.File != filepath.Join(root, want[i]) || record.OK == bad ||
+		if record.File != filepath.Join(root, want[i]) || record.Input != record.File || record.OK == bad ||
 			(bad && (record.Line != 2 || record.Error != "Invalid token\nnear input")) {
 			t.Fatalf("unexpected record: %+v", record)
 		}
 	}
-	// Manifest entry should not duplicate a matching root glob.
+	// JS discovery is independent of the manifest entry.
 	checkFixtureFile(t, filepath.Join(root, "plugin.json"), `{"file":"./boot.js"}`, 0600)
 	out, _ = cli(t, 1, "check", "js", "--analyzer", alt)
 	if strings.Count(out, "boot.js: OK") != 1 {
@@ -155,9 +165,58 @@ func TestCheckUsageAndMissingAnalyzer(t *testing.T) {
 	if !strings.Contains(errs, "expected a .js file") {
 		t.Fatal(errs)
 	}
-	checkFixtureFile(t, filepath.Join(root, "plugin.json"), `{"file":"../not a plugin.js"}`, 0600)
-	_, errs = cli(t, 2, "check", "js", "--analyzer", alt)
-	if !strings.Contains(errs, "plugin.json file must be a relative .js path") {
-		t.Fatal(errs)
+}
+
+func TestCheckEmptyDiscovery(t *testing.T) {
+	root, _ := checkFixtureDir(t)
+	for _, tc := range []struct{ kind, ext string }{{"js", ".js"}, {"views", ".view"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			checkFixtureFile(t, filepath.Join(root, "tests", "skip"+tc.ext), "broken", 0600)
+			// Discovery is resolved without invoking or requiring an analyzer.
+			out, errs := cli(t, 2, "check", tc.kind)
+			if out != "" || !strings.Contains(errs, "no "+tc.ext+" files found under "+root) ||
+				!strings.Contains(errs, "pass files explicitly") {
+				t.Fatalf("stdout=%q stderr=%q", out, errs)
+			}
+			out, errs = cli(t, 0, "check", tc.kind, "--allow-empty")
+			if out != "" || errs != "" {
+				t.Fatalf("stdout=%q stderr=%q", out, errs)
+			}
+		})
+	}
+}
+
+func TestCheckIncludeDiagnosticOnce(t *testing.T) {
+	root, core := checkFixtureDir(t)
+	checkFixtureFile(t, filepath.Join(core, "build.debug", "movian-analyze"), checkAnalyzerFixture, 0700)
+	top, row := filepath.Join(root, "views/layout.view"), filepath.Join(root, "views/row.view")
+	checkFixtureFile(t, top, "include-broken", 0600)
+	checkFixtureFile(t, row, "broken", 0600)
+
+	// Both processing orders retain the including view's failure and emit
+	// one diagnostic at the included file, not at the including file.
+	for _, inputs := range [][]string{{top, row}, {row, top}} {
+		out, errs := cli(t, 1, append([]string{"check", "views"}, inputs...)...)
+		diag := row + `:2: Invalid token\nnear input`
+		if errs != "" || strings.Count(out, diag) != 1 || !strings.Contains(out, top+": FAIL\n") {
+			t.Fatalf("stdout=%q stderr=%q", out, errs)
+		}
+	}
+
+	out, errs := cli(t, 1, "check", "views", "--json")
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if errs != "" || len(lines) != 2 {
+		t.Fatalf("stdout=%q stderr=%q", out, errs)
+	}
+	for i, line := range lines {
+		var got checkRecord
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatal(err)
+		}
+		input := []string{top, row}[i]
+		if got.Input != input || got.File != row || got.Line != 2 || got.OK ||
+			got.Duplicate != (i == 1) || (got.Error == "") != (i == 1) {
+			t.Fatalf("record %d: %+v", i, got)
+		}
 	}
 }
