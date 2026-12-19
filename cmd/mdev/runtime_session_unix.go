@@ -119,6 +119,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	name := f.String("name", "", "named background session")
 	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session UI readiness budget (up to 2m)")
+	noPreviewHelper := f.Bool("no-preview-helper", false, "do not auto-load the C viewpreview helper")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
 	parse := args[1:]
 	namedOwner := len(parse) > 0 && parse[0] == "--named-owner"
@@ -203,6 +204,10 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		if e != nil {
 			return fail(e)
 		}
+		absolute, e = filepath.EvalSymlinks(absolute)
+		if e != nil {
+			return fail(e)
+		}
 		st, e := os.Stat(absolute)
 		if e != nil {
 			return fail(e)
@@ -211,6 +216,10 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			return fail(errors.New("plugin must be a directory"))
 		}
 		plugins[i] = absolute
+	}
+	helper, autoHelper := "", false
+	if namedOwner && !standaloneGo {
+		helper, autoHelper = runtimeFindPreviewHelper(workdir, plugins, *noPreviewHelper)
 	}
 	if *skin != "" {
 		absolute, e := filepath.Abs(*skin)
@@ -291,6 +300,14 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			return fail(e)
 		}
 	}
+	previewStage := ""
+	if helper != "" {
+		previewStage, e = runtimeMakePreviewStage(persistent)
+		if e != nil {
+			return fail(fmt.Errorf("prepare viewpreview storage: %w", e))
+		}
+		defer os.RemoveAll(previewStage)
+	}
 	var witness string
 	if namedOwner {
 		var sessionEntropy [16]byte
@@ -333,6 +350,9 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	argv := []string{"-d", "--disable-upgrades", "--persistent", persistent, "--cache", cache}
 	for _, plugin := range plugins {
 		argv = append(argv, "-p", plugin)
+	}
+	if autoHelper {
+		argv = append(argv, "-p", helper)
 	}
 	if *skin != "" {
 		argv = append(argv, "--skin", *skin)
@@ -395,7 +415,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	}()
 	status := 0
 	if namedOwner {
-		s := runtimeNamedState{ProcStart: procStart, Witness: witness, Plugins: plugins, Name: *name, Profile: persistent, Log: log, Socket: socket, PID: process.Process.Pid, Started: true, LeaseHeld: true}
+		s := runtimeNamedState{ProcStart: procStart, Witness: witness, Plugins: plugins, PreviewHelper: helper, PreviewStage: previewStage, MovianGo: standaloneGo, Name: *name, Profile: persistent, Log: log, Socket: socket, PID: process.Process.Pid, Started: true, LeaseHeld: true}
 		readyCtx, cancel := context.WithTimeout(ctx, *readyTimeout)
 		defer cancel()
 		tick := time.NewTicker(100 * time.Millisecond)
@@ -460,7 +480,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			if status == 0 && stopConn == nil {
 				// A vanished caller must not tear down the owned runtime.
 				public := s
-				public.Witness, public.ProcStart, public.Plugins = "", "", nil
+				public.Witness, public.ProcStart, public.Plugins, public.PreviewStage = "", "", nil, ""
 				_ = encode(receipt, io.Discard, public)
 			}
 		}

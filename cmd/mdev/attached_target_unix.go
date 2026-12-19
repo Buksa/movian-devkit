@@ -53,9 +53,14 @@ func resolveNamedTarget(name string) (attachedTarget, error) {
 	if namedUsesSystemName {
 		expect = "mdev-" + state.Witness
 	}
+	runtime := ""
+	if state.MovianGo {
+		runtime = "movian-go"
+	}
 	return attachedTarget{
+		PreviewHelper: state.PreviewHelper, PreviewStage: state.PreviewStage, Profile: state.Profile,
 		Name: name, Log: state.Log, Plugins: state.Plugins,
-		target: target{URL: "http://" + address, ExpectedSystemName: expect},
+		target: target{Runtime: runtime, URL: "http://" + address, ExpectedSystemName: expect},
 		check:  check,
 		dial: func(ctx context.Context, network, dest string) (net.Conn, error) {
 			if network != "tcp" || dest != address {

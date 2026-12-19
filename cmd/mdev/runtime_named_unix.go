@@ -23,18 +23,21 @@ import (
 )
 
 type runtimeNamedState struct {
-	ProcStart string   `json:"process_start,omitempty"`
-	Witness   string   `json:"witness,omitempty"`
-	Plugins   []string `json:"plugins,omitempty"`
-	Name      string   `json:"name"`
-	Profile   string   `json:"profile"`
-	Log       string   `json:"log"`
-	Socket    string   `json:"socket"`
-	Port      int      `json:"port"`
-	PID       int      `json:"pid,omitempty"`
-	Started   bool     `json:"started"`
-	Ready     bool     `json:"ready_verified"`
-	LeaseHeld bool     `json:"lease_held"`
+	ProcStart     string   `json:"process_start,omitempty"`
+	Witness       string   `json:"witness,omitempty"`
+	PreviewHelper string   `json:"preview_helper,omitempty"`
+	PreviewStage  string   `json:"preview_stage,omitempty"`
+	MovianGo      bool     `json:"movian_go,omitempty"`
+	Plugins       []string `json:"plugins,omitempty"`
+	Name          string   `json:"name"`
+	Profile       string   `json:"profile"`
+	Log           string   `json:"log"`
+	Socket        string   `json:"socket"`
+	Port          int      `json:"port"`
+	PID           int      `json:"pid,omitempty"`
+	Started       bool     `json:"started"`
+	Ready         bool     `json:"ready_verified"`
+	LeaseHeld     bool     `json:"lease_held"`
 }
 
 func runtimePrivateDir(dir string) error {
@@ -163,7 +166,7 @@ func runtimeNamedLookup(name string) (runtimeNamedState, error) {
 		return state, err
 	}
 	// A persisted receipt describes startup, not current ownership.
-	state.Witness, state.ProcStart = "", "" // public receipts omit private witness data
+	state.Witness, state.ProcStart, state.PreviewStage = "", "", "" // public receipts omit private witness data
 	state.LeaseHeld, err = runtimeNamedLeaseHeld(dir)
 	return state, err
 }

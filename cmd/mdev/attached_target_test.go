@@ -137,12 +137,14 @@ func TestDev5NamedFixture(t *testing.T) {
 		return
 	}
 	var persistent, plugin string
+	var loaded []string
 	for i := 1; i+1 < len(os.Args); i++ {
 		switch os.Args[i] {
 		case "--persistent":
 			persistent = os.Args[i+1]
 		case "-p":
 			plugin = os.Args[i+1]
+			loaded = append(loaded, plugin)
 		}
 	}
 	var settings map[string]string
@@ -162,6 +164,18 @@ func TestDev5NamedFixture(t *testing.T) {
 	defer l.Close()
 	gate := os.Getenv("MDEV_TEST_FRAME_GATE")
 	current := "page:home"
+	currentView := ""
+	preview := os.Getenv("MDEV_TEST_PREVIEW") == "1"
+	if preview {
+		for _, path := range loaded {
+			fmt.Println("fixture loaded -p", path)
+		}
+		for _, arg := range os.Args {
+			if arg == "--bypass-ecmascript-acl" {
+				t.Fatal("must not bypass ACL")
+			}
+		}
+	}
 	if gate != "" {
 		current = "page:boot"
 	}
@@ -198,7 +212,16 @@ func TestDev5NamedFixture(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "text/plain")
 			fmt.Fprintln(w, "url (ref:1 xref:0) is a", current)
+		case "/api/prop/" + currentPagePath + "model/metadata/glwview":
+			fixtureValue(w, "glwview", currentView)
+		case "/api/input/action/ReloadUI":
+			w.WriteHeader(http.StatusNoContent)
 		case "/api/open":
+			if preview && strings.HasPrefix(r.URL.Query().Get("url"), "viewpreview:show:") {
+				current = r.URL.Query().Get("url")
+				currentView = dev9FixtureRender(t, w, current, persistent)
+				return
+			}
 			if gate == "" || (present(gate+".frame") && current == "page:home") {
 				current = r.URL.Query().Get("url")
 			}

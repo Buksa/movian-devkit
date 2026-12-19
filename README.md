@@ -1,6 +1,10 @@
 # Movian DevKit
 
-A small Go command-line tool for inspecting an explicitly selected Movian endpoint. Version 0.1 implements a read-only HTTP compatibility probe, individual property reads, and a bridge to the existing Python/Bash mdev. It does not replace the Movian Plugin SDK or the runtime.
+Movian DevKit provides one native `mdev` CLI for developing plugins for
+C Movian (M6/M7) and Movian Go. Use named sessions to launch and drive an
+isolated instance, verify plugin reloads, watch source changes, and preview
+GLW views on C Movian. The [Movian Plugin SDK](https://github.com/Buksa/movian-plugin-sdk)
+uses this CLI for its development workflows; Movian itself is not bundled.
 
 ## ⚠️ Disclaimer
 
@@ -28,17 +32,32 @@ Contributions, improvements, and feedback are welcome.
 
 ## Quick start
 
-Requires Go 1.23 or newer to build; the native executable itself has no Go or Python runtime dependency.
+Install `mdev` with the [Movian Plugin SDK](https://github.com/Buksa/movian-plugin-sdk),
+or download the binary for your platform from [GitHub Releases](https://github.com/Buksa/movian-devkit/releases)
+and put it on your PATH. To build from source, use
+`go build -o mdev ./cmd/mdev` with Go 1.23 or later. The executable
+does not require Go or Python at runtime.
+
+From an existing plugin checkout on Unix, point `--core` at a built
+C Movian checkout and start a named session:
 
 ```sh
-go build -o mdev ./cmd/mdev
-cp mdev.example.json mdev.json
-./mdev doctor --config mdev.json --target local-go
-./mdev probe --config mdev.json --target local-go
-./mdev prop --config mdev.json --target local-go --allow-unverified global/navigators/current/currentpage/model/type
+mdev run --name dev --core /path/to/movian -p .
+mdev probe --name dev
+mdev preview --name dev views/list.view
+mdev reload --name dev --js
+mdev watch --name dev --js
+# After stopping watch with Ctrl+C:
+mdev stop --name dev
 ```
 
-On Windows, build with `go build -o mdev.exe ./cmd/mdev`, copy the example with `Copy-Item mdev.example.json mdev.json`, and use `./mdev.exe` in PowerShell. Start Movian separately. If another app already owns port 42000, set the configured port to the one you independently verified belongs to your Movian session; mdev does not scan or guess.
+`reload --js` and `watch --js` verify each dev plugin's result in the
+session log when the runtime emits reload evidence. See the limitations
+below, including Movian Go 8.4.6. For Movian Go, configure a target
+with `runtime: movian-go` and an absolute `binary` in `mdev.json`,
+then run `mdev run --target NAME --name dev -p .`. The C preview
+helper is not available on Movian Go. On Windows, start the runtime
+separately and use an [explicit target](#targets-and-witnesses).
 
 | Command | What it does |
 | --- | --- |
@@ -85,14 +104,14 @@ For legacy bridging, specify the absolute path to an executable you trust. On PO
 - C Movian: the supplied Linux live reports cover dev.2 and dev.3 on 5.0.1107.g6a1b1. Dev.4 adds CLI process fixtures; it was not rerun on that specific build or on official M7 hardware.
 - Windows and macOS releases are cross-compiled, not run. Linux arm64 build is also cross-compiled; Android, Fire TV, Raspberry Pi, and console runtimes were not tested with this CLI.
 
-There is no runtime launch/stop, plugin installation, reload, screenshot, STPP/MGPP, MCP, or automatic target discovery in 0.1. Use the existing mdev for its existing tasks. New capabilities should be added only after testing each runtime and platform independently.
+DevKit does not scan for arbitrary runtimes. Named launch/stop is Unix-only; platform and runtime coverage differ. See the port ledger for remaining gaps.
 
 ```sh
 go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.8)
+## Native port preview (0.2.0-dev.9)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
@@ -135,9 +154,30 @@ observation, not a live liveness check.
 accepts the same selector. Session paths, not caller-supplied log
 paths, are used with `--name`. With no `--out`, a named shot saves a
 timestamped local image under the session directory; `--if-changed`
-uses a stable filename there. Preview still requires the helper plugin
-and respects its file ACL; smoke still requires `--allow-ui-actions`
+uses a stable filename there. Smoke still requires `--allow-ui-actions`
 for scenarios that drive the UI.
+
+#### Preview a C Movian plugin view
+
+Named C sessions with a resolved checkout automatically load
+`support/devtools/viewpreview` when present. Use `--no-preview-helper`
+to skip the automatic load; an explicit `-p` for the helper still works
+and is not duplicated. Restart older named sessions to enable this support.
+
+```sh
+mdev preview --name dev --fixture fixtures/list.json --shot --out list.png views/list.view
+```
+
+The view and optional fixture must be regular local files inside a
+plugin directory loaded by this session, including the helper's sample
+directory. Symlinks that resolve outside the loaded roots are refused.
+DevKit stages the fixture (up to 4 MiB) and a GLW include in the helper's
+own private storage; the project is not modified and the ECMAScript
+file ACL stays enabled. The include refers to the original view so its
+relative imports and assets retain their original base. Only preview
+views you trust: this input check is not a sandbox for GLW content.
+Explicit attached C targets keep the previous behavior and require
+a loaded helper and paths already readable by that helper.
 
 #### Session security
 

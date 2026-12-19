@@ -358,3 +358,73 @@ passed three immediate named opens and probes and reported
 | --- | --- | --- |
 | The same bare marker has two meanings; real child rows are not scalars | `TestPropertyDirectoryScalarContext` | Reverting scalar interpretation rejects the bare string, including when followed by subscriber inspector metadata. |
 | A settled plugin directory is rejected by open, probe and smoke | `TestDirectoryPageNavigation/{open,probe,smoke}` | With the strict predicate restored, open and smoke time out and probe rejects the settled page. |
+
+## Changes (0.2.0-dev.9)
+
+### Why plugin views were refused
+
+The refusal comes from the **helper's ECMAScript native/fs preflight**,
+not the GLW parser and not a separate file:// access check. The C source
+below is pinned to 6a1b1f7:
+
+- [viewpreview.js:43–79](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/viewpreview/viewpreview.js#L43-L79)
+  calls `native/fs.open(path, 'r')`, catches the access error and reports
+  “not found or unreadable”; [lines 81–91 and 140–143](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/viewpreview/viewpreview.js#L81-L91)
+  preflight the fixture and later hand the view to GLW by writing
+  `metadata.glwview`.
+- [es_fs.c:83–108 and 137–158](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/ecmascript/es_fs.c#L83-L108)
+  enforce a prefix for that plugin's own load directory or storage,
+  **before** calling `fa_open_ex`. Loading a sibling with another `-p`
+  does not give the helper its own prefix. The helper's normalized load
+  path and raw storage are set in
+  [ecmascript.c:581–607, 874–885](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/ecmascript/ecmascript.c#L874-L885).
+  [plugins.c:236–247, 1427–1441](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/plugins.c#L1427-L1441)
+  gives the dev helper the storage ID `devtools_viewpreview@dev`.
+- [fileaccess.c:101–112, 144–151, 230–252](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/fileaccess/fileaccess.c#L230-L252)
+  dispatches local paths and file:// through normal fileaccess
+  ([fa_fs.c:865–874](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/fileaccess/fa_fs.c#L865-L874)).
+  GLW loads the view with `fa_load` in
+  [glw_view.c:215–228](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/ui/glw/glw_view.c#L215-L228).
+  For an include,
+  [glw_view_preproc.c:295–312](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/ui/glw/glw_view_preproc.c#L295-L312)
+  calls the loader, and
+  [glw_view_lexer.c:394–425](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/ui/glw/glw_view_lexer.c#L394-L425)
+  lexes the included bytes against the resolved source URL.
+- Python [cli.py:546–548](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/mdevlib/cli.py#L546-L548)
+  calls `harness.ensure_running(..., [VIEWPREVIEW_DIR])`.
+  [harness.py:1220–1251](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/mdevlib/harness.py#L1220-L1251)
+  launches a fresh helper session with `--bypass-ecmascript-acl` but
+  reuses an already-running session unchanged. Python also exposes
+  this option for manual `run` in cli.py:129 and 771.
+
+### What DevKit does instead
+
+A named C session stages a one-line GLW include and any bounded fixture
+in private helper storage. The helper opens its own files using
+their raw storage paths, with the ECMAScript ACL still enabled.
+The include references only a canonical, regular .view inside a
+dev directory loaded by this session. Unrelated paths and symlink escapes
+are refused for view and fixture inputs before dispatch. The source
+view remains in place; normal GLW includes/assets are unchanged. These
+input checks are not a sandbox for untrusted GLW code.
+
+A named C launch adds the existing helper from a resolved checkout
+unless `--no-preview-helper` is supplied. A manually specified helper
+is not appended again. Auto-added helpers do not count as user JS
+reload/watch targets. Configured Movian Go targets skip the helper and
+get a direct unsupported-preview message. Explicit C attaches have
+no owned storage to stage in and keep their existing ACL behavior.
+
+Verified with named subprocess and HTTP fixtures: helper launch/opt-out,
+scope guards, staged request and cleanup, the Go diagnostic, and
+the README workflow. **A live M7 run is still needed** to confirm
+the raw storage path on that build, real GLW rendering with a relative
+include/image, fixture rows and screenshot. The Go diagnostic does not
+claim real preview support on that runtime.
+
+| Regression | Guard | Red check |
+| --- | --- | --- |
+| Preview of an in-scope file must use helper-local storage | `TestDev9NamedPreview/automatic` | Restoring direct source paths makes the fixture reject them under the helper ACL. |
+| A view or fixture outside the session roots must not be sent | `TestDev9NamedPreview/automatic` | Removing canonical containment lets the escape reach preview instead of returning the scope error. |
+| Named C launch must add the helper once, honor opt-out, and skip Movian Go | `TestDev9NamedPreview/{automatic,no-duplicate,opt-out,go}` | Restoring no automatic load or disabling an exclusion fails the corresponding launch or diagnostic check. |
+| README still shows the old read-only probe workflow | `TestDev9READMEQuickStart` | The base README fails the native quick-start check. |

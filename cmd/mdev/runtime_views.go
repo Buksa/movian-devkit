@@ -49,6 +49,9 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 	if e != nil {
 		return fail(e)
 	}
+	if cmd == "preview" && t.Runtime == "movian-go" {
+		return fail(errors.New("preview is unavailable on Movian Go: it has no viewpreview helper"))
+	}
 	if t.URL == "" || !t.hasWitness() {
 		return fail(errors.New("runtime views require URL and matching stable target witness"))
 	}
@@ -139,21 +142,13 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 			initial = next
 		}
 	}
-	abs, e := filepath.Abs(f.Arg(0))
+	abs, viewPath, fixturePath, e := runtimePreviewInputs(t, f.Arg(0), *fixture)
 	if e != nil {
 		return fail(e)
 	}
-	// Movian normalizes the viewpreview helper path to file://. Keep the
-	// preview request inside the runtime's existing access policy and
-	// spell local input paths in that same filesystem scheme.
-	viewPath := runtimePreviewPath(abs)
 	profile := map[string]string{"view": viewPath, "type": "raw", "request": time.Now().UTC().Format(time.RFC3339Nano)}
-	if *fixture != "" {
-		v, e := filepath.Abs(*fixture)
-		if e != nil {
-			return fail(e)
-		}
-		profile["fixture"] = runtimePreviewPath(v)
+	if fixturePath != "" {
+		profile["fixture"] = fixturePath
 	}
 	b, e := json.Marshal(profile)
 	if e != nil {
@@ -189,7 +184,7 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		if strings.Contains(line, "showing "+viewPath+" ") {
 			confirmed = true
 		}
-		if strings.Contains(line, "viewpreview: ERROR:") || (strings.Contains(line, "GLW") && strings.Contains(line, "[ERROR]") && strings.Contains(line, abs)) {
+		if strings.Contains(line, "viewpreview: ERROR:") || (runtimePreviewGLWError(line) && (strings.Contains(line, abs) || strings.Contains(line, viewPath))) {
 			if strings.Contains(line, "viewpreview: ERROR:") &&
 				strings.Contains(line, "not found or unreadable") {
 				return fail(fmt.Errorf("preview error: %s; use an existing, readable file inside the viewpreview helper's allowed area (Movian's file ACL remains in force)", line))
