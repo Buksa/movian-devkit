@@ -207,4 +207,4 @@ a compiled-in default.
 
 ## License
 
-GPL-3.0-only, the same license as the Movian core this tool ports from. See `LICENSE`.
+GPL-3.0-or-later, the same license as the Movian core this tool ports from. See `LICENSE`.
