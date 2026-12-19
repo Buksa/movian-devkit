@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,10 @@ import (
 // C Movian development builds resolve dataroot:// relative to their
 // checkout. Do not apply C-specific SDK configuration to a standalone
 // runtime unless the binary matches the C build layout.
-func runtimeWorkDir(binary, explicit string) (string, error) {
+func runtimeWorkDir(binary, explicit string, warning io.Writer) (string, error) {
+	if explicit == "none" {
+		return "", nil
+	}
 	if explicit != "" {
 		return validateCWorkDir(explicit)
 	}
@@ -31,6 +35,9 @@ func runtimeWorkDir(binary, explicit string) (string, error) {
 		var path string
 		path, err = validateCWorkDir(root)
 		if err == nil {
+			if warning != nil {
+				fmt.Fprintf(warning, "mdev: using configured core %s for binary in %s\n", path, filepath.Dir(build))
+			}
 			return path, nil
 		}
 	}

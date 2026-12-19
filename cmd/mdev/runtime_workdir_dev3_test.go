@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -62,15 +63,17 @@ func TestRuntimePlatformBuildWorkingDirectory(t *testing.T) {
 			cmd := exec.Command(cli, "run", "--binary", tc.binary)
 			cmd.Dir = caller
 			cmd.Env = append(os.Environ(), "MOVIAN_CORE="+tc.envCore, "MOVIAN_SDK_CONFIG="+config, "TMPDIR="+t.TempDir())
-			out, err := cmd.CombinedOutput()
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
 			if tc.wantError != "" {
-				if err == nil || !strings.Contains(string(out), tc.wantError) {
-					t.Fatalf("expected %q with failure, got %s (%v)", tc.wantError, out, err)
+				if err == nil || !strings.Contains(stderr.String(), tc.wantError) {
+					t.Fatalf("expected %q with failure, got %s (%v)", tc.wantError, stderr.String(), err)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("%v: %s", err, out)
+				t.Fatalf("%v: %s", err, stderr.String())
 			}
 			var receipt struct{ Log string }
 			if err := json.Unmarshal(out, &receipt); err != nil {

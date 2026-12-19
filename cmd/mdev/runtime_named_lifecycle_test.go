@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -30,7 +32,7 @@ func lifecycleFixture(t *testing.T) (string, string) {
 	script := `#!/bin/sh
 d="$MDEV_FIXTURE_DIR"
 trap 'echo clean >"$d/clean"; exit 0' INT
-echo started >"$d/started"
+echo "$$" >"$d/started"
 i=0
 while [ "$i" -lt 600 ] && [ ! -f "$d/exit" ]; do
   if [ -f "$d/publish" ] && [ ! -f "$d/published" ]; then
@@ -145,6 +147,36 @@ func TestNamedSupervisorDeathKeepsOwnedChildLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = proc.Wait()
+	t.Run("recovery", func(t *testing.T) {
+		pidFile, err := os.ReadFile(filepath.Join(dir, "started"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantPID, err := strconv.Atoi(strings.TrimSpace(string(pidFile)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := execNamedFixture(t, mdev, "session", "--name", "lost-owner")
+		var lookup runtimeNamedState
+		if err != nil || json.Unmarshal(raw, &lookup) != nil || lookup.PID != wantPID || state.PID != wantPID || !lookup.LeaseHeld {
+			t.Errorf("receipt and lookup did not report direct child PID %d: %s %v", wantPID, raw, err)
+		}
+		// Stop cannot recover by signaling the PID in session.json; it
+		// must return an error and explain how to identify the child.
+		raw, err = execNamedFixture(t, mdev, "stop", "--name", "lost-owner")
+		got := string(raw)
+		if err == nil || !strings.Contains(got, "session lease is still held") ||
+			!strings.Contains(got, "loopback port 42317") ||
+			!strings.Contains(got, "mdev key --config FILE --target NAME Quit") ||
+			!strings.Contains(got, "recorded PID "+strconv.Itoa(wantPID)+" is advisory only") ||
+			!strings.Contains(got, "--persistent followed by "+strconv.Quote(state.Profile)) ||
+			(runtime.GOOS == "linux" && !strings.Contains(got, "/proc/"+strconv.Itoa(wantPID)+"/cmdline")) {
+			t.Errorf("stop did not give safe recovery guidance: %s %v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "clean")); !os.IsNotExist(err) {
+			t.Errorf("unreachable stop signaled the child: %v", err)
+		}
+	})
 	raw, err := execNamedFixture(t, mdev, "run", "--name", "lost-owner", "--binary", fixture, "--wipe")
 	if err == nil || !strings.Contains(string(raw), "already running") {
 		t.Fatalf("replacement allowed while orphan owns lease: %s %v", raw, err)
@@ -154,6 +186,10 @@ func TestNamedSupervisorDeathKeepsOwnedChildLease(t *testing.T) {
 		got, err := runtimeNamedLookup("lost-owner")
 		return err == nil && !got.LeaseHeld
 	})
+	if raw, err := execNamedFixture(t, mdev, "stop", "--name", "lost-owner"); err == nil ||
+		strings.Contains(string(raw), "session lease is still held") {
+		t.Fatalf("stop suggested stale recovery after lease release: %s %v", raw, err)
+	}
 }
 
 func TestNamedStopDuringStartup(t *testing.T) {

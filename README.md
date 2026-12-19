@@ -58,7 +58,7 @@ For legacy bridging, specify the absolute path to an executable you trust. On PO
 ## Compatibility and scope
 
 - Official Movian Go **8.4.6 Linux amd64**: native probe and property reads exercised on an isolated running release; a void property, unrelated HTTP 200 HTML, and the listener's fallback port were checked.
-- C Movian: the supplied Linux live report covers dev.2 on 5.0.1107.g6a1b1. Dev.3 adds CLI process fixtures; it was not rerun on that specific build or on official M7 hardware.
+- C Movian: the supplied Linux live reports cover dev.2 and dev.3 on 5.0.1107.g6a1b1. Dev.4 adds CLI process fixtures; it was not rerun on that specific build or on official M7 hardware.
 - Windows and macOS releases are cross-compiled, not run. Linux arm64 build is also cross-compiled; Android, Fire TV, Raspberry Pi, and console runtimes were not tested with this CLI.
 
 There is no runtime launch/stop, plugin installation, reload, screenshot, STPP/MGPP, MCP, or automatic target discovery in 0.1. Use the existing mdev for its existing tasks. New capabilities should be added only after testing each runtime and platform independently.
@@ -68,7 +68,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.3)
+## Native port preview (0.2.0-dev.4)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
@@ -91,14 +91,25 @@ The named supervisor runs independently of the shell and of the original
 port is known. Lookup reports the profile, log, control descriptor and
 detected port. Use a current port with loopback and an explicit target
 witness; `port:0` means unknown and startup does not prove UI readiness.
+Wait for `mdev probe --config FILE --target NAME` to pass before driving
+the UI; a cold start can need additional time.
 
 A second start is refused while the existing session holds its ownership
 lock. After shutdown the profile is reused unless you add `--wipe`.
 After a reboot or crash, an obsolete dev.2 marker is cleared once the
 lock is free. If the **supervisor itself** was forcibly killed, the
 child or an inherited helper may still hold the lock while the control
-socket is unreachable. Close that instance normally and retry when it
-exits; do not delete `owner.lock` or kill a PID from an old record.
+socket is unreachable. `mdev stop --name NAME` gives recovery guidance
+while the lease is held; `mdev session --name NAME` shows the direct child's
+recorded `pid` and port when available. Both can go stale. Prefer quitting
+the instance normally. If headless and you confirm the loopback port
+still belongs to this session, configure that explicit target and use
+`mdev key --config FILE --target NAME Quit`. On Linux you can inspect
+`/proc/PID/cmdline` (e.g. `tr '\0' '\n' < /proc/PID/cmdline`) and verify
+that the argument after `--persistent` exactly matches the session profile
+before terminating that exact process yourself. If the identifiers do not
+match, do not signal it. Do not delete `owner.lock`. mdev never signals a
+PID read from its state files.
 The state is private per user and separate from Python mdev. An unnamed
 run is still foreground and can be stopped with its `--socket` descriptor.
 
@@ -106,6 +117,10 @@ A C binary at `CORE/build.*/movian` (including `build.linux` and
 `build.debug`) runs in the verified checkout. If its surrounding checkout
 does not validate, mdev checks `MOVIAN_CORE` or the SDK core setting and
 refuses when neither yields a verified C checkout. Use `--core CORE` for
-a relocated C binary. A standalone Movian Go binary does not require a checkout. The Go CLI is the intended common tool for both engines;
+a relocated C binary. When inference falls back to a configured checkout,
+the CLI reports the selected core and the binary's inferred root on
+stderr. A standalone Movian Go binary does not require a checkout: if you
+named it `movian` in a `build.*` directory, pass `--core none` explicitly.
+Do not use that override for a C build that needs its checkout resources. The Go CLI is the intended common tool for both engines;
 the SDK remains the plugin documentation and authoring layer. The old Python
 implementation is frozen; still-missing parity is tracked in PYTHON-PORT.md.

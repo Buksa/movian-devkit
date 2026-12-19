@@ -186,3 +186,32 @@ The supplied dev.2 live report confirmed the original fixes and named
 session lifecycle on C Movian 5.0.1107.g6a1b1. Dev.3 verification uses
 compiled process/HTTP fixtures and is not a new run on that exact C
 binary, on official M7 hardware, or under macOS/Windows.
+
+## Review fixes (0.2.0-dev.4)
+
+- Unix `run --core none` explicitly selects a standalone executable,
+  including a Movian Go binary named `movian` under `build.*`. Normal
+  inference still refuses a C-layout launch without verified resources.
+- When an invalid adjacent checkout falls back to a configured one, the
+  caller reports the selected core and the binary's inferred root on
+  stderr. Named startup preserves its JSON receipt on stdout.
+- Named receipts record the direct child's PID for display only. If
+  `stop --name` cannot reach the supervisor and the lease is still held,
+  it suggests the verified-loopback Quit or manual process-identification
+  paths. It never sends an action automatically or signals a recorded PID.
+  A crash before receipt publication, or an older receipt, may lack a PID.
+
+### Regression evidence
+
+Each row was checked on Linux with Go 1.23.12 and failed with the
+corresponding behavior disabled in a scratch copy.
+
+| Behavior | Regression test | Failure with fix reverted |
+| --- | --- | --- |
+| Explicit standalone runtime | `TestRuntimeCoreOverrideAndFallbackWarning/standalone-override` | The C-only resolver rejects `--core none`. |
+| Configured core warning on stderr | `TestRuntimeCoreOverrideAndFallbackWarning/{foreground-warning,named-warning}` | A configured fallback is silent. |
+| Named PID and orphan recovery diagnostics | `TestNamedSupervisorDeathKeepsOwnedChildLease/recovery` | The direct child's PID is absent and named stop gives no recovery hint. |
+
+The supplied dev.3 live report exercises C Movian 5.0.1107.g6a1b1; the
+dev.4 release was checked with compiled entry-point fixtures, not with
+that exact engine binary. Startup still does not attest UI readiness.

@@ -54,12 +54,21 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			}
 			return encode(out, errs, state)
 		}
+		dir := ""
 		if *name != "" {
-			dir, err := runtimeNamedDir(*name, false)
+			var err error
+			dir, err = runtimeNamedDir(*name, false)
 			if err != nil {
 				return fail(err)
 			}
 			*socket = filepath.Join(dir, "control.json")
+		}
+		unreachable := func(err error) int {
+			code := fail(err)
+			if dir != "" {
+				runtimeNamedStopHint(errs, dir)
+			}
+			return code
 		}
 		if !filepath.IsAbs(*socket) || filepath.Base(*socket) != "control.json" {
 			return 2
@@ -73,7 +82,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		}
 		raw, e := runtimeReadBounded(*socket, 1024)
 		if e != nil {
-			return fail(e)
+			return unreachable(e)
 		}
 		var descriptor runtimeControl
 		if e = json.Unmarshal(raw, &descriptor); e != nil {
@@ -86,26 +95,26 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		}
 		conn, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", descriptor.Address)
 		if e != nil {
-			return fail(e)
+			return unreachable(e)
 		}
 		defer conn.Close()
 		conn.SetDeadline(time.Now().Add(16 * time.Second))
 		if _, e = io.WriteString(conn, descriptor.request()); e != nil {
-			return fail(e)
+			return unreachable(e)
 		}
 		reply, e := io.ReadAll(io.LimitReader(conn, 128))
 		if e != nil {
-			return fail(e)
+			return unreachable(e)
 		}
 		if string(reply) != "stopped\n" {
-			return fail(errors.New("supervisor did not confirm stop"))
+			return unreachable(errors.New("supervisor did not confirm stop"))
 		}
 		return encode(out, errs, map[string]any{"stopped": true})
 	}
 	ctx, stopSignals := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSignals()
 	binary := f.String("binary", "", "absolute Movian executable")
-	core := f.String("core", "", "C Movian checkout root")
+	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	name := f.String("name", "", "named background session")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
 	parse := args[1:]
@@ -146,15 +155,21 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || namedOwner)) {
 		return 2
 	}
+	warnings := errs
+	if namedOwner {
+		// The parent has already reported warnings; this pipe only carries
+		// the startup receipt or a startup error.
+		warnings = nil
+	}
+	workdir, e := runtimeWorkDir(*binary, *core, warnings)
+	if e != nil {
+		return fail(e)
+	}
 	if *name != "" && !namedOwner {
 		if e := runtimeNamedDetach(ctx, args, out); e != nil {
 			return fail(e)
 		}
 		return 0
-	}
-	workdir, e := runtimeWorkDir(*binary, *core)
-	if e != nil {
-		return fail(e)
 	}
 	for i, p := range plugins {
 		absolute, e := filepath.Abs(p)
@@ -335,7 +350,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	}()
 	status := 0
 	if namedOwner {
-		s := runtimeNamedState{Name: *name, Profile: persistent, Log: log, Socket: socket, Started: true, LeaseHeld: true}
+		s := runtimeNamedState{Name: *name, Profile: persistent, Log: log, Socket: socket, PID: process.Process.Pid, Started: true, LeaseHeld: true}
 		portCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		tick := time.NewTicker(100 * time.Millisecond)

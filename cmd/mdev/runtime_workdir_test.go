@@ -61,7 +61,7 @@ func TestRuntimeCWorkingDirectory(t *testing.T) {
 		})
 	}
 	wrong := t.TempDir()
-	if _, err := runtimeWorkDir(filepath.Join(caller, "movian-go"), wrong); err == nil {
+	if _, err := runtimeWorkDir(filepath.Join(caller, "movian-go"), wrong, nil); err == nil {
 		t.Fatal("accepted invalid explicit C core")
 	}
 }

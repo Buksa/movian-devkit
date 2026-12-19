@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,6 +27,7 @@ type runtimeNamedState struct {
 	Log       string `json:"log"`
 	Socket    string `json:"socket"`
 	Port      int    `json:"port"`
+	PID       int    `json:"pid,omitempty"`
 	Started   bool   `json:"started"`
 	Ready     bool   `json:"ready_verified"`
 	LeaseHeld bool   `json:"lease_held"`
@@ -131,31 +133,69 @@ func runtimeNamedSave(dir string, state runtimeNamedState) error {
 	}
 	return runtimeNamedAtomic(dir, "session.json", raw)
 }
-func runtimeNamedLookup(name string) (runtimeNamedState, error) {
+func runtimeNamedRead(dir string) (runtimeNamedState, error) {
 	var state runtimeNamedState
-	dir, err := runtimeNamedDir(name, false)
-	if err != nil {
-		return state, err
-	}
 	raw, err := runtimeReadBounded(filepath.Join(dir, "session.json"), 8192)
 	if err != nil {
 		return state, err
 	}
-	if err = json.Unmarshal(raw, &state); err != nil {
-		return state, err
+	err = json.Unmarshal(raw, &state)
+	return state, err
+}
+
+func runtimeNamedLookup(name string) (runtimeNamedState, error) {
+	dir, err := runtimeNamedDir(name, false)
+	if err != nil {
+		return runtimeNamedState{}, err
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, "owner.lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	state, err := runtimeNamedRead(dir)
 	if err != nil {
 		return state, err
 	}
+	// A persisted receipt describes startup, not current ownership.
+	state.LeaseHeld, err = runtimeNamedLeaseHeld(dir)
+	return state, err
+}
+
+func runtimeNamedLeaseHeld(dir string) (bool, error) {
+	lock, err := os.OpenFile(filepath.Join(dir, "owner.lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false, err
+	}
 	defer lock.Close()
-	state.LeaseHeld = false // A persisted receipt describes startup, not current ownership.
 	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
-		state.LeaseHeld = true
-		err = nil
+		return true, nil
 	}
-	return state, err
+	return false, err
+}
+
+// Recovery is advisory only. An old PID or port may have been reused;
+// neither value grants authority to signal a process or send an action.
+func runtimeNamedStopHint(errs io.Writer, dir string) {
+	held, err := runtimeNamedLeaseHeld(dir)
+	if err != nil || !held {
+		return
+	}
+	fmt.Fprintf(errs, "mdev: session lease is still held; do not remove %q.\n", filepath.Join(dir, "owner.lock"))
+	profile := filepath.Join(dir, "persistent")
+	state, err := runtimeNamedRead(dir)
+	if err != nil {
+		fmt.Fprintf(errs, "mdev: no startup receipt; identify the instance by its session profile %q before closing it manually.\n", profile)
+		return
+	}
+	if state.Port > 0 && state.Port <= 65535 {
+		fmt.Fprintf(errs, "mdev: if you verify loopback port %d still belongs to this session, configure an explicit target and run: mdev key --config FILE --target NAME Quit\n", state.Port)
+	}
+	if state.PID > 1 {
+		if runtime.GOOS == "linux" {
+			fmt.Fprintf(errs, "mdev: recorded PID %d is advisory only. Before closing it manually, verify /proc/%d/cmdline has --persistent followed by %q.\n", state.PID, state.PID, profile)
+		} else {
+			fmt.Fprintf(errs, "mdev: recorded PID %d is advisory only. Before closing it manually, verify its command line has --persistent followed by %q.\n", state.PID, profile)
+		}
+	} else {
+		fmt.Fprintf(errs, "mdev: no recorded PID; identify the instance by its session profile %q before closing it manually.\n", profile)
+	}
 }
 
 func runtimeNamedDetach(ctx context.Context, args []string, out io.Writer) error {
