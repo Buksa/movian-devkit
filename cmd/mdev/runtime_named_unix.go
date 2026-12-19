@@ -212,7 +212,13 @@ func runtimeNamedStopHint(errs io.Writer, dir string) {
 	}
 }
 
-func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer, readyTimeout time.Duration) error {
+// Only sent on the private startup pipe; the public run receipt is redacted.
+type runtimeNamedReceipt struct {
+	runtimeNamedState
+	Control runtimeControl `json:"control"`
+}
+
+func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer, readyTimeout time.Duration, capture *runtimeNamedReceipt) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -220,12 +226,12 @@ func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer,
 	arg := append([]string{"run", "--named-owner"}, args[1:]...)
 	proc := exec.Command(self, arg...)
 	proc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return runtimeNamedHandshake(ctx, proc, out, errs, readyTimeout+10*time.Second)
+	return runtimeNamedHandshake(ctx, proc, out, errs, readyTimeout+10*time.Second, capture)
 }
 
 // Use a private fd (not stdout/stderr): Go does not terminate on EPIPE
 // there if the caller disappears before the receipt is ready.
-func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Writer, timeout time.Duration) error {
+func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Writer, timeout time.Duration, capture ...*runtimeNamedReceipt) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -252,19 +258,31 @@ func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Wri
 	}
 	select {
 	case a := <-result:
-		var state runtimeNamedState
-		if a.err != nil || json.Unmarshal([]byte(a.msg), &state) != nil || !state.Started {
+		var receipt runtimeNamedReceipt
+		if a.err != nil || json.Unmarshal([]byte(a.msg), &receipt) != nil || !receipt.Started {
 			cancelStart()
-			return fmt.Errorf("named supervisor did not start: %s", strings.TrimSpace(a.msg))
+			detail := strings.TrimSpace(a.msg)
+			if !strings.HasPrefix(detail, "mdev:") {
+				detail = "invalid startup receipt"
+			}
+			return fmt.Errorf("named supervisor did not start: %s", detail)
 		}
+		if len(capture) > 0 && capture[0] != nil {
+			if receipt.Witness == "" || receipt.Control.Token == "" {
+				cancelStart()
+				return errors.New("named supervisor did not return its ownership receipt")
+			}
+			*capture[0] = receipt
+		}
+		state := receipt.runtimeNamedState
+		state.Witness, state.ProcStart, state.PreviewStage, state.Plugins = "", "", "", nil
 		if err = proc.Process.Release(); err != nil {
 			return err
 		}
 		if !state.Ready {
 			fmt.Fprintf(errs, "mdev: session %q started but UI readiness was not verified; check the log or retry after startup.\n", state.Name)
 		}
-		_, err = io.WriteString(out, a.msg)
-		return err
+		return json.NewEncoder(out).Encode(state)
 	case <-ctx.Done():
 		cancelStart()
 		return ctx.Err()

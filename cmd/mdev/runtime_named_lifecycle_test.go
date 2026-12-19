@@ -265,7 +265,7 @@ func TestNamedHandshakeBadReceiptAndTimeout(t *testing.T) {
 		name, script, want string
 		deadline           time.Duration
 	}{
-		{"malformed", "echo 'not JSON' >&3; while :; do :; done", "not JSON", time.Second},
+		{"malformed", "echo 'not JSON' >&3; while :; do :; done", "invalid startup receipt", time.Second},
 		{"timeout", "while :; do :; done", "", 120 * time.Millisecond},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -32,6 +32,10 @@ func (c runtimeControl) request() string { return "mdev-stop-v1 " + c.Token + "\
 // A foreground supervisor can signal only its own exec.Cmd. The stop client
 // never reads a PID file or sends a signal.
 func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) int {
+	return runRuntimeSessionWithReceipt(ctx, args, out, errs, nil)
+}
+
+func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs io.Writer, receiptOut *runtimeNamedReceipt) int {
 	fail := func(e error) int { fmt.Fprintln(errs, "mdev:", e); return 1 }
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(errs)
@@ -88,26 +92,8 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		if e = json.Unmarshal(raw, &descriptor); e != nil {
 			return fail(e)
 		}
-		host, port, e := net.SplitHostPort(descriptor.Address)
-		token, tokenErr := hex.DecodeString(descriptor.Token)
-		if e != nil || host != "127.0.0.1" || port == "" || tokenErr != nil || len(token) != 32 {
-			return fail(errors.New("invalid private loopback control descriptor"))
-		}
-		conn, e := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", descriptor.Address)
-		if e != nil {
+		if e = runtimeStopControl(ctx, descriptor); e != nil {
 			return unreachable(e)
-		}
-		defer conn.Close()
-		conn.SetDeadline(time.Now().Add(16 * time.Second))
-		if _, e = io.WriteString(conn, descriptor.request()); e != nil {
-			return unreachable(e)
-		}
-		reply, e := io.ReadAll(io.LimitReader(conn, 128))
-		if e != nil {
-			return unreachable(e)
-		}
-		if string(reply) != "stopped\n" {
-			return unreachable(errors.New("supervisor did not confirm stop"))
 		}
 		return encode(out, errs, map[string]any{"stopped": true})
 	}
@@ -194,7 +180,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		return fail(e)
 	}
 	if *name != "" && !namedOwner {
-		if e := runtimeNamedDetach(ctx, args, out, errs, *readyTimeout); e != nil {
+		if e := runtimeNamedDetach(ctx, args, out, errs, *readyTimeout, receiptOut); e != nil {
 			return fail(e)
 		}
 		return 0
@@ -486,9 +472,9 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			}
 			if status == 0 && stopConn == nil {
 				// A vanished caller must not tear down the owned runtime.
-				public := s
-				public.Witness, public.ProcStart, public.Plugins, public.PreviewStage = "", "", nil, ""
-				_ = encode(receipt, io.Discard, public)
+				private := s
+				private.ProcStart, private.Plugins, private.PreviewStage = "", nil, ""
+				_ = encode(receipt, io.Discard, runtimeNamedReceipt{runtimeNamedState: private, Control: descriptor})
 			}
 		}
 		cancel()
@@ -542,4 +528,31 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		stopOK = status == 0
 		return status
 	}
+}
+
+// Reuse stop's token protocol. A receipt captured from the launching
+// supervisor can never stop a different session that later reuses a name.
+func runtimeStopControl(ctx context.Context, descriptor runtimeControl) error {
+	host, port, err := net.SplitHostPort(descriptor.Address)
+	token, tokenErr := hex.DecodeString(descriptor.Token)
+	if err != nil || host != "127.0.0.1" || port == "" || tokenErr != nil || len(token) != 32 {
+		return errors.New("invalid private loopback control descriptor")
+	}
+	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", descriptor.Address)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(16 * time.Second))
+	if _, err = io.WriteString(conn, descriptor.request()); err != nil {
+		return err
+	}
+	reply, err := io.ReadAll(io.LimitReader(conn, 128))
+	if err != nil {
+		return err
+	}
+	if string(reply) != "stopped\n" {
+		return errors.New("supervisor did not confirm stop")
+	}
+	return nil
 }

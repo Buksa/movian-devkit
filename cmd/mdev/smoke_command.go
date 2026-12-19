@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -200,6 +201,8 @@ func smokeDefinitions(dirs []string) ([]smokeDef, error) {
 	return out, nil
 }
 
+type smokeLaunch struct{ core, binary, config, target string }
+
 type smokeRunner struct {
 	c               client
 	t               target
@@ -366,7 +369,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		return "preview view path and render log verified", nil
 	case "action":
 		for i := 0; i < s.Count; i++ {
-			if _, e := r.request(ctx, http.MethodPost, "/api/input/action/"+url.PathEscape(s.Name), 200, 0); e != nil {
+			if _, e := runtimeRequest(ctx, r.c, r.t.URL, http.MethodPost, "/api/input/action/"+url.PathEscape(s.Name), 4096, false); e != nil {
 				return "", e
 			}
 		}
@@ -435,7 +438,7 @@ type smokeResult struct {
 	Detail string `json:"detail"`
 }
 
-func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Writer) (int, bool) {
+func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Writer) (code int, handled bool) {
 	if len(args) == 0 || args[0] != "smoke" {
 		return 0, false
 	}
@@ -455,6 +458,8 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "JSON output")
 	dir := fs.String("dir", "", "extra smoke directory")
+	coreFlag := fs.String("core", "", "C checkout containing smoke definitions and fixtures")
+	var launch smokeLaunch
 	var name string
 	var selection attachOptions
 	var logPath, outDir *string
@@ -466,6 +471,9 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			parse = parse[1:]
 		}
 		selection.flags(fs, true)
+		fs.StringVar(&launch.binary, "binary", "", "absolute binary for named auto-start")
+		fs.StringVar(&launch.config, "launch-config", "", "registry for named auto-start")
+		fs.StringVar(&launch.target, "launch-target", "", "registry target for named auto-start")
 		logPath = fs.String("log-file", "", "local runtime log")
 		outDir = fs.String("out-dir", "", "existing directory for PNGs")
 		allow = fs.Bool("allow-ui-actions", false, "allow UI changes on the explicitly configured test instance")
@@ -482,8 +490,11 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		return fail(2, errors.New("unexpected arguments"))
 	}
 	dirs := []string{}
-	if core := os.Getenv("MOVIAN_CORE"); core != "" {
+	if core, _, e := resolveCore(*coreFlag); e == nil {
+		launch.core = core
 		dirs = append(dirs, filepath.Join(core, "support", "devtools", "smokes"))
+	} else if *coreFlag != "" {
+		return fail(2, e)
 	}
 	dirs = append(dirs, filepath.SplitList(os.Getenv("MOVIAN_SMOKES_PATH"))...)
 	dirs = append(dirs, filepath.Join(".movian", "smokes"), *dir)
@@ -506,17 +517,6 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if e := namedSelectorConflict(fs, "log-file"); e != nil {
 		return fail(2, e)
 	}
-	t, e := selection.resolve(ctx)
-	if e != nil {
-		return fail(2, e)
-	}
-	if t.URL == "" || !t.hasWitness() {
-		return fail(2, errors.New("run requires a loopback target with configured witnesses"))
-	}
-	if selection.session != "" {
-		*logPath = t.Log
-		ctx = t.pin(ctx)
-	}
 	var selected []smokeDef
 	for _, d := range defs {
 		if name == "all" || name == d.Name {
@@ -526,41 +526,98 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if len(selected) == 0 {
 		return fail(2, fmt.Errorf("unknown smoke %q", name))
 	}
+	named := selection.session != ""
+	if !named && (launch.binary != "" || launch.target != "" || launch.config != "") {
+		return fail(2, errors.New("launch options require --name"))
+	}
+	if launch.config != "" && launch.target == "" {
+		return fail(2, errors.New("--launch-config requires --launch-target"))
+	}
+	if launch.binary != "" && launch.target != "" {
+		return fail(2, errors.New("--binary and --launch-target are mutually exclusive"))
+	}
+	hasLog := *logPath != "" || named
+	needsOutput := false
 	for _, d := range selected {
 		for _, s := range d.Steps {
 			switch s.Do {
 			case "preview":
-				if !*allow || *logPath == "" {
+				if !*allow || !hasLog {
 					return fail(2, errors.New("preview requires --log-file and --allow-ui-actions"))
 				}
 			case "open":
-				if s.ExpectPopup {
+				if s.ExpectPopup && !named {
 					return fail(2, errors.New("popup teardown requires an owned test session"))
 				}
-				if *logPath == "" {
+				if !hasLog {
 					return fail(2, errors.New("open requires --log-file to verify fresh navigation"))
 				}
 				fallthrough
 			case "action", "reload":
-				if s.JS != nil && *s.JS {
+				if s.JS != nil && *s.JS && !named {
 					return fail(2, errors.New("JS reload requires an owned development plugin session"))
 				}
 				if !*allow {
 					return fail(2, errors.New("UI actions require --allow-ui-actions"))
 				}
-				if s.Do == "reload" && *logPath == "" {
+				if s.Do == "reload" && !hasLog {
 					return fail(2, errors.New("GLW reload verification requires --log-file"))
 				}
 			case "assert_log":
-				if *logPath == "" {
+				if !hasLog {
 					return fail(2, errors.New("assert_log requires --log-file"))
 				}
 			case "shot":
-				if *outDir == "" {
+				needsOutput = true
+				if *outDir == "" && !named {
 					return fail(2, errors.New("shot requires --out-dir"))
 				}
 			}
 		}
+	}
+	var t attachedTarget
+	if named {
+		plugins, err := smokeRequiredPlugins(selected)
+		if err != nil {
+			return fail(2, err)
+		}
+		var cleanup func() error
+		t, cleanup, e = smokeNamedSession(ctx, selection, launch, plugins)
+		if cleanup != nil {
+			defer func() {
+				if err := cleanup(); err != nil {
+					fmt.Fprintln(stderr, "mdev smoke: could not stop the session this smoke started:", err)
+					if code == 0 {
+						code = 2
+					}
+				}
+			}()
+		}
+		if e != nil {
+			return fail(2, e)
+		}
+		for _, plugin := range plugins {
+			if !slices.Contains(t.Plugins, plugin) && t.PreviewHelper != plugin {
+				return fail(2, fmt.Errorf("session %q lacks smoke plugin %q; use another --name or start it with -p DIR (existing session left running)", t.Name, plugin))
+			}
+		}
+		*logPath = t.Log
+		ctx = t.pin(ctx)
+		if needsOutput && *outDir == "" {
+			*outDir, e = os.MkdirTemp(filepath.Dir(t.Profile), "smoke-")
+			if e != nil {
+				return fail(2, e)
+			}
+			fmt.Fprintln(stderr, "mdev smoke: screenshots:", *outDir)
+		}
+	} else {
+		t, e = selection.resolve(ctx)
+		if e != nil {
+			return fail(2, e)
+		}
+	}
+	if t.URL == "" || !t.hasWitness() {
+		return fail(2, errors.New("run requires a loopback target with configured witnesses"))
 	}
 	c := t.client()
 	defer c.CloseIdleConnections()
@@ -604,7 +661,9 @@ outer:
 			}
 			if e != nil {
 				detail = e.Error()
-				exit = 1
+				if exit == 0 {
+					exit = 1
+				}
 				if s.Do == "health" {
 					exit = 2
 				}
@@ -615,7 +674,10 @@ outer:
 				fmt.Fprintf(stdout, "%s #%d %s ok=%t: %s\n", d.Name, i+1, s.Do, result.OK, detail)
 			}
 			if e != nil {
-				break outer
+				if s.Do == "health" {
+					break outer
+				}
+				break
 			}
 		}
 	}
@@ -627,11 +689,49 @@ outer:
 	return exit, true
 }
 
+func smokeDefinitionBase(definition string) string {
+	dir := filepath.Dir(definition)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(dir)))
+	if dir == filepath.Join(root, "support", "devtools", "smokes") &&
+		regularCoreFile(root, "support/configure.inc") && regularCoreFile(root, "src/prop/prop.h") {
+		return root
+	}
+	return dir
+}
+
+func smokeRequiredPlugins(definitions []smokeDef) ([]string, error) {
+	var roots []string
+	for _, d := range definitions {
+		if d.Needs.Plugin == nil {
+			continue
+		}
+		path := *d.Needs.Plugin
+		if path == "" || hasControl(path) {
+			return nil, fmt.Errorf("smoke %q has an invalid needs.plugin", d.Name)
+		}
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(smokeDefinitionBase(d.Source), path)
+		}
+		path, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return nil, fmt.Errorf("smoke %q needs plugin: %w", d.Name, err)
+		}
+		st, err := os.Stat(path)
+		if err != nil || !st.IsDir() {
+			return nil, fmt.Errorf("smoke %q needs plugin directory %q", d.Name, path)
+		}
+		if !slices.Contains(roots, path) {
+			roots = append(roots, path)
+		}
+	}
+	return roots, nil
+}
+
 func smokeAsset(definition, value string) string {
 	if filepath.IsAbs(value) {
 		return value
 	}
-	base := filepath.Join(filepath.Dir(definition), value)
+	base := filepath.Join(smokeDefinitionBase(definition), value)
 	if info, err := os.Stat(base); err == nil && info.Mode().IsRegular() {
 		return base
 	}

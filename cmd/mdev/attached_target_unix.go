@@ -61,7 +61,7 @@ func resolveNamedTarget(name string) (attachedTarget, error) {
 		runtime = "movian-go"
 	}
 	return attachedTarget{
-		PreviewHelper: state.PreviewHelper, PreviewStage: state.PreviewStage, Profile: state.Profile,
+		PreviewHelper: state.PreviewHelper, PreviewStage: state.PreviewStage, Profile: state.Profile, sessionWitness: state.Witness,
 		previewLock: func() (io.Closer, error) {
 			if err := check(); err != nil {
 				return nil, err
