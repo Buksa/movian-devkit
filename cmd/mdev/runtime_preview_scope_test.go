@@ -58,21 +58,6 @@ func TestDev10NamedPreview(t *testing.T) {
 	fixture := filepath.Join(plugin, "data.json")
 	write(fixture, `{"metadata":{"title":"Scoped preview"}}`)
 
-	run := func(args ...string) string {
-		t.Helper()
-		out, err := execNamedFixture(t, mdev, args...)
-		if err != nil {
-			t.Fatalf("%v: %v %s", args, err, out)
-		}
-		return string(out)
-	}
-	fail := func(want string, args ...string) {
-		t.Helper()
-		out, err := execNamedFixture(t, mdev, args...)
-		if err == nil || !strings.Contains(string(out), want) {
-			t.Fatalf("%v: want %q: %v %s", args, want, err, out)
-		}
-	}
 	cfg := configFile(t, target{Runtime: "movian-go", Binary: worker})
 	for _, test := range []struct {
 		name       string
@@ -84,8 +69,24 @@ func TestDev10NamedPreview(t *testing.T) {
 		{"explicit-opt-out", []string{"--binary", worker, "--core", core, "--no-preview-helper", "-p", helper}, "explicit"},
 		{"opt-out", []string{"--binary", worker, "--core", core, "--no-preview-helper"}, ""},
 		{"go", []string{"--config", cfg, "--target", "tv"}, "embedded"},
+		{"go-explicit", []string{"--config", cfg, "--target", "tv", "-p", helper}, "explicit"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			run := func(args ...string) string {
+				t.Helper()
+				out, err := execNamedFixture(t, mdev, args...)
+				if err != nil {
+					t.Fatalf("%v: %v %s", args, err, out)
+				}
+				return string(out)
+			}
+			fail := func(want string, args ...string) {
+				t.Helper()
+				out, err := execNamedFixture(t, mdev, args...)
+				if err == nil || !strings.Contains(string(out), want) {
+					t.Fatalf("%v: want %q: %v %s", args, want, err, out)
+				}
+			}
 			t.Setenv("MDEV_TEST_PREVIEW_GO", strconv.FormatBool(test.name == "go"))
 			defer func() { _, _ = execNamedFixture(t, mdev, "stop", "--name", test.name) }()
 			args := append([]string{"run", "--name", test.name, "-p", plugin, "-p", plugin2}, test.args...)
@@ -121,7 +122,7 @@ func TestDev10NamedPreview(t *testing.T) {
 			if test.name == "opt-out" {
 				fail("no viewpreview helper", "preview", "--name", test.name, view)
 			}
-			if test.name == "automatic" || test.name == "go" {
+			if test.name == "automatic" || strings.HasPrefix(test.name, "go") {
 				for _, p := range []string{outside, escape} {
 					fail("outside this session's dev plugin directories", "preview", "--name", test.name, p)
 				}

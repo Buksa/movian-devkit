@@ -3,7 +3,8 @@
 Movian DevKit provides one native `mdev` CLI for developing plugins for
 C Movian (M6/M7) and Movian Go. Use named sessions to launch and drive an
 isolated instance, verify plugin reloads, watch source changes, and preview
-GLW views on C Movian. The [Movian Plugin SDK](https://github.com/Buksa/movian-plugin-sdk)
+GLW views on either runtime. Check GLW and JavaScript offline with
+`mdev check`. The [Movian Plugin SDK](https://github.com/Buksa/movian-plugin-sdk)
 uses this CLI for its development workflows; Movian itself is not bundled.
 
 ## ⚠️ Disclaimer
@@ -39,9 +40,12 @@ and put it on your PATH. To build from source, use
 does not require Go or Python at runtime.
 
 From an existing plugin checkout on Unix, point `--core` at a built
-C Movian checkout and start a named session:
+C Movian checkout (including `movian-analyze` for offline checks). Run
+the checks and start a named session:
 
 ```sh
+mdev check js --core /path/to/movian
+mdev check views --core /path/to/movian
 mdev run --name dev --core /path/to/movian -p .
 mdev probe --name dev
 mdev preview --name dev views/list.view
@@ -55,9 +59,9 @@ mdev stop --name dev
 session log when the runtime emits reload evidence. See the limitations
 below, including Movian Go 8.4.6. For Movian Go, configure a target
 with `runtime: movian-go` and an absolute `binary` in `mdev.json`,
-then run `mdev run --target NAME --name dev -p .`. The C preview
-helper is not available on Movian Go. On Windows, start the runtime
-separately and use an [explicit target](#targets-and-witnesses).
+then run `mdev run --target NAME --name dev -p .` and preview the
+same way, without a C checkout for the session. On Windows, start
+the runtime separately and use an [explicit target](#targets-and-witnesses).
 
 | Command | What it does |
 | --- | --- |
@@ -67,7 +71,34 @@ separately and use an [explicit target](#targets-and-witnesses).
 | `legacy --config FILE --target NAME -- ARGS...` | Runs your explicitly configured executable with untouched arguments and standard streams. Runs in your current directory. |
 | `--version` | Prints the DevKit version. |
 
-Successful native commands emit one JSON value on stdout. Errors go to stderr; exit code 2 is usage/configuration, 1 is a failed operation, and 0 is success. Legacy preserves the delegated program's normal exit code and emits no wrapper output on normal execution. On terminal Ctrl+C, the wrapper waits for the child to handle the interrupt and finish its own cleanup. If the child instead exits due to a signal (or the Windows Ctrl+C exit status), the wrapper exits with 130. The delegated program keeps its own dependencies and side effects.
+Most successful native commands emit a JSON value on stdout; offline checks emit one result per file. Errors go to stderr; exit code 2 is usage/configuration, 1 is a failed operation, and 0 is success. Legacy preserves the delegated program's normal exit code and emits no wrapper output on normal execution. On terminal Ctrl+C, the wrapper waits for the child to handle the interrupt and finish its own cleanup. If the child instead exits due to a signal (or the Windows Ctrl+C exit status), the wrapper exits with 130. The delegated program keeps its own dependencies and side effects.
+
+## Offline checks
+
+Run from the root of the plugin so GLW includes resolve against it.
+Neither command starts Movian:
+
+- `mdev check js [FILES...]` runs the C analyzer's Duktape compile
+  check. Without files it checks `plugin.json`'s `file` entry, root
+  `*.js`, and JS under `lib/` and `vendor/`.
+- `mdev check views [FILES...]` runs the GLW file loader, lexer,
+  preprocessor, and parser. Without files it checks all `.view`
+  files under `views/`. The default skin is `<core>/glwskins/flat`;
+  override with `--skin DIR`.
+
+Auto-discovery skips `node_modules/` and `test/`. Put options before
+file arguments. Both commands find `build.debug/movian-analyze` under
+`--core DIR` (or `MOVIAN_CORE`, then the current directory). Build it
+with `make movian-analyze` in the configured core or pass an existing
+executable with `--analyzer FILE`. Each file prints `OK` or a
+`file:line: message` diagnostic (line 0 if unavailable). `--json`
+prints one JSON record per file. Exit codes: 0 all passed, 1 check
+failed, 2 usage or analyzer unavailable.
+
+These are static checks, not runtime tests: they don't run plugin
+routes or resolve `require()` imports, evaluate GLW expressions,
+validate property behavior or prove rendered layout and assets work.
+Check both runtimes for behavior and visual parity.
 
 ## Targets and witnesses
 
@@ -111,10 +142,10 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.9)
+## Native port preview (0.2.0-dev.10)
 
-This branch extends the Go binary with native runtime control, diagnostics,
-STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
+The Go binary includes native runtime control, diagnostics, STPP, GLW
+preview, smoke scenarios, offline source checks, and a language server. It does
 not invoke Python as a fallback. The explicit `legacy` bridge stays available
 for commands and flags that have not reached parity. This is a development
 preview, **not** a complete replacement for the old toolchain. See
@@ -157,27 +188,28 @@ timestamped local image under the session directory; `--if-changed`
 uses a stable filename there. Smoke still requires `--allow-ui-actions`
 for scenarios that drive the UI.
 
-#### Preview a C Movian plugin view
+#### Preview a plugin view
 
-Named C sessions with a resolved checkout automatically load
-`support/devtools/viewpreview` when present. Use `--no-preview-helper`
-to skip the automatic load; an explicit `-p` for the helper still works
-and is not duplicated. Restart older named sessions to enable this support.
+Named sessions on C Movian and Movian Go extract and load the embedded
+viewpreview helper. No core checkout is needed for the helper itself.
+Use `--no-preview-helper` to skip it. A helper explicitly loaded with
+`-p` is used instead of the embedded copy. Restart older sessions to
+enable this support.
 
 ```sh
 mdev preview --name dev --fixture fixtures/list.json --shot --out list.png views/list.view
 ```
 
 The view and optional fixture must be regular local files inside a
-plugin directory loaded by this session, including the helper's sample
-directory. Symlinks that resolve outside the loaded roots are refused.
+plugin directory loaded by this session. Put flags before the view path.
+Symlinks that resolve outside the loaded roots are refused.
 DevKit stages the fixture (up to 4 MiB) and a GLW include in the helper's
 own private storage; the project is not modified and the ECMAScript
 file ACL stays enabled. The include refers to the original view so its
 relative imports and assets retain their original base. Only preview
 views you trust: this input check is not a sandbox for GLW content.
-Explicit attached C targets keep the previous behavior and require
-a loaded helper and paths already readable by that helper.
+A successful preview replaces the previous staged render. Explicit
+attached targets require a loaded helper and paths already readable by it.
 
 #### Session security
 

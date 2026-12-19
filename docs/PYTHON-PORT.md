@@ -16,11 +16,11 @@ automation off the old tool just because the Go command has the same name.
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc` | Verify Windows launchers/symlinks and test more doc drift cases; TypeScript compiler stays external. |
 | Runtime ownership | Unix foreground and named detached sessions, lookup, token-based stop, profile reuse and wipe, named UI readiness | Foreground UI readiness, recovery from a forcibly killed supervisor while its child is still alive, descendant cleanup and Windows support. |
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Verified reload uses the C/Go log delta, not an action correlation ID. Preview requires the JS helper already loaded; no implicit install. |
-| GLW | `preview --config FILE --target NAME --log-file FILE --fixture JSON FILE.view` | Verify with actual runtime(s), including missing/invalid view and the widget/scene state. Check remote shared-path behavior before claiming support. |
+| GLW | Named and attached `preview`, offline `check views` | Confirm named preview on M7, including GLW assets, and verify remote shared paths before claiming support. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
 | Smoke | `smoke list`, attached `smoke run` including preview | Auto-start and plugin lifecycle, popup parked-route teardown, JS reload assertions, native GDB wedge collection. |
 | X11 helpers | `x11 key/move/drag/wheel` with xdotool on a chosen local X11 display | Optional xdotool backend (not bundled); not a generic Wayland/Win/macOS input backend. |
-| Language server | `lsp --stdio`, `lsp doctor` | Native movian-analyze remains external; parity still requires async edits, included-file diagnostics, source fingerprints, and broader completion/indexing checks. |
+| Language server / JavaScript | `lsp --stdio`, `lsp doctor`, offline `check js` | Native movian-analyze remains external; parity still requires async edits, included-file diagnostics, source fingerprints, and broader completion/indexing checks. |
 | Metadata | `metadata verify --artifacts DIR` | This checks finished artifacts only. No source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration yet. |
 | Embedded GDB helpers | Not ported | GDB's embedded Python scripts/debugger orchestration are a separate remaining family used by collector-enabled legacy runs. |
 
@@ -361,6 +361,9 @@ passed three immediate named opens and probes and reported
 
 ## Changes (0.2.0-dev.9)
 
+Historical notes for dev.9; the preview suite was extended as
+`TestDev10NamedPreview` in dev.10.
+
 ### Why plugin views were refused
 
 The refusal comes from the **helper's ECMAScript native/fs preflight**,
@@ -428,3 +431,81 @@ claim real preview support on that runtime.
 | A view or fixture outside the session roots must not be sent | `TestDev9NamedPreview/automatic` | Removing canonical containment lets the escape reach preview instead of returning the scope error. |
 | Named C launch must add the helper once, honor opt-out, and skip Movian Go | `TestDev9NamedPreview/{automatic,no-duplicate,opt-out,go}` | Restoring no automatic load or disabling an exclusion fails the corresponding launch or diagnostic check. |
 | README still shows the old read-only probe workflow | `TestDev9READMEQuickStart` | The base README fails the native quick-start check. |
+
+## Changes (0.2.0-dev.10)
+
+### Offline checks
+
+`mdev check views` and `mdev check js` use the same external C
+`movian-analyze` path resolution as native LSP. Run at the plugin root,
+without a Movian session. View checks pass that root and the chosen skin
+to `--check`; JS checks use only `--js`. Explicit files override
+discovery, and `--json` emits JSON Lines. See README for the discovery
+rules and exit statuses.
+
+- [movian_analyze.c:159–214](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/analyze/movian_analyze.c#L159-L214)
+  reads, lexes, preprocesses and parses the view in order. Static
+  checking can report an unreadable file, a lexer failure, an include
+  or preprocessing error, and parser errors recognized by that build.
+  It does not evaluate GLW expressions, verify runtime props or assets,
+  or show how the target skin will render. The headless
+  [analyzer shim](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/analyze/shim.c#L312-L355)
+  does not make this a reliable check for unknown widget classes.
+- The SDK's caveat about lexer errors concerns observation of runtime
+  log output, not the analyzer's exit code and diagnostics.
+  For example, the pinned
+  [GLW lexer:328–335](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/ui/glw/glw_view_lexer.c#L328-L335)
+  returns an unterminated-quote error, which the analyzer reports
+  directly. The pinned runtime also has a fallback trace for unlogged
+  errors ([glw_view.c:277–288](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/src/ui/glw/glw_view.c#L277-L288));
+  do not assume every M7 or Go build has the same diagnostics.
+- [movian_analyze.c:223–270](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/analyze/movian_analyze.c#L223-L270)
+  compiles JavaScript with vendored Duktape but never executes it.
+  Passing cannot prove that imports, routes, API calls, or target-engine
+  behavior work.
+
+### Named preview
+
+The MIT-licensed viewpreview helper is embedded and extracted into each
+named session's private cache, with no C checkout lookup. Explicit
+`-p` helpers win; `--no-preview-helper` suppresses only the embedded
+copy. Staging remains scoped to registered dev plugin directories. The
+view sent to GLW is a wrapper in helper storage; it includes the real
+source, so relative assets and includes can resolve from the source.
+After GLW confirmation the prior render directories are pruned.
+Overlapping preview commands for one session are refused so one cannot
+remove the other's staging while it is in use.
+
+Go loads `-p` plugins with origin
+[`dev`](https://github.com/czz/movian-go/blob/85e6988565df339cd49f7043655950506325bb7c/internal/plugins/plugin_init.go#L124-L138),
+forms [`id@origin`](https://github.com/czz/movian-go/blob/85e6988565df339cd49f7043655950506325bb7c/internal/plugins/plugin_manager.go#L467-L480)
+and passes that qualified ID to the
+[ECMAScript loader](https://github.com/czz/movian-go/blob/85e6988565df339cd49f7043655950506325bb7c/internal/plugins/plugin_loader.go#L217-L235),
+which builds
+[`<persistent>/plugins/<id>`](https://github.com/czz/movian-go/blob/85e6988565df339cd49f7043655950506325bb7c/internal/ecmascript/ecmascript.go#L1067-L1075).
+Thus Go and C both use `plugins/devtools_viewpreview@dev`. Go's
+[native/fs](https://github.com/czz/movian-go/blob/85e6988565df339cd49f7043655950506325bb7c/internal/ecmascript/es_fs.go#L66-L80)
+matches literal path prefixes. Configured Go sessions using the embedded
+helper send `file://` on the route; the helper maps either spelling to
+the literal `Core.storagePath` **only inside its own storage** for
+native/fs. Official Go 8.4.6 rejected the unadjusted URI for a staged
+file in raw storage. No ACL, child ownership, or witness was weakened.
+
+Live verified on Movian Go 8.4.6 (Linux/Xvfb): an embedded-helper
+named session rendered a plugin view with a relative include and JSON
+fixture twice through `preview --shot`. The 1280×720 PNG displayed
+the fixture's caption. Exactly one render directory remained before
+stop. The C session launch, storage, preview and cleanup are covered
+by socket fixtures but still need a live M7 run with a relative include
+or image, a fixture and `--shot`. The named launch is Unix-only;
+other platform builds do not establish runtime behavior.
+
+| Regression | Guard | Red check |
+| --- | --- | --- |
+| Nested GLW views are skipped, or analyzer argv/diagnostics use the wrong mode or skin | `TestCheckViewsCLI` | Removed recursive descent: nested invalid view was skipped and the command falsely passed. |
+| JS entry/vendor/lib discovery or C's exit-1/no-`ok` diagnostic is lost | `TestCheckJSCLI` | Removed rejection decoding: real-format error text and line were lost. |
+| Bad usage or a missing analyzer is not actionable | `TestCheckUsageAndMissingAnalyzer` | Removed the remediation: the expected analyzer override was missing. |
+| Named sessions lack the embedded helper without a core, or ignore opt-out | `TestDev10NamedPreview/{automatic,no-duplicate,explicit-opt-out,opt-out,go}` | Disabled embedding and ignored opt-out separately: expected helper counts differed. |
+| Go needs a staged URI, not the direct C route spelling | `TestDev10NamedPreview/go` | Sent raw paths instead of URIs: the Go fixture refused the request. The real 8.4.6 run also failed when the helper did not adapt the URI for its raw storage ACL. |
+| Trailing preview options return silent exit 2 | `TestDev10PreviewFlagUsage` | Removed the usage line: exit 2 no longer gave the flag-order hint. |
+| Successful preview leaves old render dirs, or overlapping commands can race | `TestDev10NamedPreview/{automatic,go}` | Disabled pruning: multiple render dirs remained. Weakened the exclusive lock: the overlapping preview was no longer refused. |

@@ -54,7 +54,11 @@ func runtimeWritePreviewHelper(cache string) (string, error) {
 		}
 		return os.WriteFile(dst, data, 0600)
 	})
-	return filepath.Join(cache, "viewpreview"), err
+	return runtimeEmbeddedPreviewPath(cache), err
+}
+
+func runtimeEmbeddedPreviewPath(cache string) string {
+	return filepath.Join(cache, "viewpreview")
 }
 
 func runtimeMakePreviewStage(profile string) (string, error) {
@@ -172,7 +176,9 @@ func runtimePreviewInputs(t attachedTarget, view, fixture string) (abs, viewPath
 		fixturePath = filepath.Join(renderDir, "fixture.json")
 		err = os.WriteFile(fixturePath, fixtureData, 0600)
 	}
-	if err == nil && t.Runtime == "movian-go" {
+	// Keep the old raw storage contract for explicitly supplied helpers.
+	embedded := t.PreviewHelper == runtimeEmbeddedPreviewPath(filepath.Join(filepath.Dir(t.Profile), "cache"))
+	if err == nil && embedded && t.Runtime == "movian-go" {
 		viewPath = runtimePreviewPath(viewPath)
 		if fixturePath != "" {
 			fixturePath = runtimePreviewPath(fixturePath)
