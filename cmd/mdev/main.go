@@ -27,6 +27,7 @@ Usage:
   mdev run|stop|session [options]
   mdev open|key|shot|props|log|reload|watch|preview [options]
   mdev viewdoc|types|typefloor [options]
+  mdev check views|js [options] [FILES...]
   mdev agent|diag|stpp|smoke|lsp|metadata [command/options]
   mdev x11 key|move|drag|wheel [options]
   mdev --version
@@ -61,6 +62,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return code
 	}
 	switch args[0] {
+	case "check":
+		return runCheck(ctx, args[1:], stdout, stderr)
 	case "run", "stop", "session":
 		return runRuntimeSession(ctx, args, stdout, stderr)
 	case "open", "key", "shot", "props", "log", "reload":

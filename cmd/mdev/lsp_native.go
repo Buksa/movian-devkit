@@ -90,10 +90,7 @@ func runLSPCommand(ctx context.Context, args []string, in io.Reader, out, errs i
 		usage()
 		return 2, true
 	}
-	if *core == "" {
-		*core = "."
-	}
-	abs, err := filepath.Abs(*core)
+	abs, analyzer, err := resolveAnalyzerPaths(*core, *an)
 	if err != nil {
 		fmt.Fprintln(errs, err)
 		return 1, true
@@ -101,21 +98,13 @@ func runLSPCommand(ctx context.Context, args []string, in io.Reader, out, errs i
 	if *md == "" {
 		*md = filepath.Join(abs, "generated", "movian-metadata.json")
 	}
-	if *an == "" {
-		*an = filepath.Join(abs, "build.debug", "movian-analyze")
-	}
-	*an, err = filepath.Abs(*an)
-	if err != nil {
-		fmt.Fprintln(errs, err)
-		return 1, true
-	}
 	f, err := os.Open(*md)
 	if err != nil {
 		fmt.Fprintln(errs, "lsp metadata:", err)
 		return 1, true
 	}
 	defer f.Close()
-	s := lspServer{core: abs, root: abs, skin: filepath.Join(abs, "glwskins", "flat"), analyzer: *an, docs: map[string]lspDocument{}}
+	s := lspServer{core: abs, root: abs, skin: filepath.Join(abs, "glwskins", "flat"), analyzer: analyzer, docs: map[string]lspDocument{}}
 	if err := json.NewDecoder(io.LimitReader(f, 64<<20)).Decode(&s.meta); err != nil {
 		fmt.Fprintln(errs, "lsp metadata:", err)
 		return 1, true
@@ -124,6 +113,22 @@ func runLSPCommand(ctx context.Context, args []string, in io.Reader, out, errs i
 		return s.doctor(ctx, out, errs), true
 	}
 	return s.serve(ctx, in, out, errs), true
+}
+
+// resolveAnalyzerPaths uses the same checkout and binary defaults in lsp and check.
+func resolveAnalyzerPaths(core, analyzer string) (string, string, error) {
+	if core == "" {
+		core = "."
+	}
+	abs, err := filepath.Abs(core)
+	if err != nil {
+		return "", "", err
+	}
+	if analyzer == "" {
+		analyzer = filepath.Join(abs, "build.debug", "movian-analyze")
+	}
+	analyzer, err = filepath.Abs(analyzer)
+	return abs, analyzer, err
 }
 
 func lspRead(r *bufio.Reader) ([]byte, error) {
