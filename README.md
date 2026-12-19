@@ -204,3 +204,7 @@ repeatable `--plugin DIR` to verify outcomes.
 `types --dts` and `viewdoc --metadata/--refs` use the core's generated
 files at runtime or explicit paths. No build-machine artifact path is
 a compiled-in default.
+
+## License
+
+GPL-3.0-only, the same license as the Movian core this tool ports from. See `LICENSE`.
