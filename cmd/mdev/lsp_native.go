@@ -400,6 +400,11 @@ func lspOffset(s string, n int) int {
 	return -1
 }
 func (s *lspServer) diagnostics(ctx context.Context, d lspDocument) []lspObj {
+	// Editor buffers stay next to their original file so relative includes resolve.
+	return s.diagnosticsFrom(ctx, d, filepath.Dir(lspPath(d.URI)))
+}
+
+func (s *lspServer) diagnosticsFrom(ctx context.Context, d lspDocument, tempDir string) []lspObj {
 	empty := []lspObj{}
 	path := lspPath(d.URI)
 	fail := func(line int, msg string) []lspObj {
@@ -418,7 +423,7 @@ func (s *lspServer) diagnostics(ctx context.Context, d lspDocument) []lspObj {
 	} else if ext != ".view" {
 		return empty
 	}
-	snap, e := os.CreateTemp(filepath.Dir(path), ".movian-lsp-*"+ext)
+	snap, e := os.CreateTemp(tempDir, ".movian-lsp-*"+ext)
 	if e != nil {
 		return fail(0, e.Error())
 	}
@@ -442,11 +447,24 @@ func (s *lspServer) diagnostics(ctx context.Context, d lspDocument) []lspObj {
 		File, Error string
 		Line        int
 	}
-	if json.Unmarshal(data, &result) != nil || result.OK == nil {
+	invalid := func() []lspObj {
 		return fail(0, fmt.Sprintf("movian-analyze did not return a result: %v", e))
 	}
-	if *result.OK {
+	if json.Unmarshal(data, &result) != nil {
+		return invalid()
+	}
+	if result.OK != nil && *result.OK {
+		if e != nil {
+			return invalid()
+		}
 		return empty
+	}
+	// The C GLW and JS analyzer modes emit {file,line,error} on exit 1, without an ok
+	// field. Do not confuse its valid syntax rejection with a broken analyzer.
+	var exit *exec.ExitError
+	if strings.TrimSpace(result.Error) == "" ||
+		(result.OK == nil && (!errors.As(e, &exit) || exit.ExitCode() != 1)) {
+		return invalid()
 	}
 	message := strings.ReplaceAll(result.Error, snap.Name(), path)
 	line := result.Line - 1
@@ -799,13 +817,13 @@ func (s *lspServer) doctor(ctx context.Context, out, errs io.Writer) int {
 	}
 	for _, ext := range []string{".view", ".js"} {
 		d := lspDocument{URI: lspURI(filepath.Join(s.core, ".mdev-lsp-doctor"+ext)), Text: ""}
-		good := s.diagnostics(ctx, d)
+		good := s.diagnosticsFrom(ctx, d, "")
 		if len(good) != 0 {
 			fmt.Fprintf(errs, "FAIL lsp analyzer %s: %v\n", ext, good)
 			return 1
 		}
 		d.Text = "@"
-		bad := s.diagnostics(ctx, d)
+		bad := s.diagnosticsFrom(ctx, d, "")
 		if len(bad) == 0 || strings.HasPrefix(fmt.Sprint(bad[0]["message"]), "movian-analyze did not return a result:") {
 			fmt.Fprintf(errs, "FAIL lsp analyzer %s: invalid input accepted\n", ext)
 			return 1

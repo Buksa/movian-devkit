@@ -8,15 +8,24 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
 
 func TestPreviewRejectsSuccessWithoutRenderEvidence(t *testing.T) {
-	for _, mode := range []string{"valid", "missing-log", "bad-view"} {
+	for _, mode := range []string{"valid", "missing-log", "bad-view", "unreadable"} {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			view, logPath := filepath.Join(dir, "fixture.view"), filepath.Join(dir, "movian.log")
+			fileURL := func(p string) string {
+				p = filepath.ToSlash(p)
+				if !strings.HasPrefix(p, "/") {
+					p = "/" + p
+				}
+				return "file://" + p
+			}
+			fixturePath := filepath.Join(dir, "fixture.json")
 			if err := os.WriteFile(logPath, nil, 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -35,7 +44,7 @@ func TestPreviewRejectsSuccessWithoutRenderEvidence(t *testing.T) {
 						t.Error(err)
 					}
 					var opts map[string]string
-					if err := json.Unmarshal(decoded, &opts); err != nil || opts["view"] != view {
+					if err := json.Unmarshal(decoded, &opts); err != nil || opts["view"] != fileURL(view) || opts["fixture"] != fileURL(fixturePath) {
 						t.Errorf("invalid preview route: %q %v", decoded, err)
 					}
 					if mode != "missing-log" {
@@ -43,7 +52,11 @@ func TestPreviewRejectsSuccessWithoutRenderEvidence(t *testing.T) {
 						if err != nil {
 							t.Error(err)
 						} else {
-							fmt.Fprintf(f, "viewpreview: showing %s (no fixture)\n", view)
+							if mode == "unreadable" {
+								fmt.Fprintf(f, "viewpreview: ERROR: view file not found or unreadable: %s\n", fileURL(view))
+							} else {
+								fmt.Fprintf(f, "viewpreview: showing %s fixture=%s\n", fileURL(view), fileURL(fixturePath))
+							}
 							if mode == "bad-view" {
 								fmt.Fprintf(f, "GLW [ERROR] View error in %s:2\n", view)
 							}
@@ -60,7 +73,7 @@ func TestPreviewRejectsSuccessWithoutRenderEvidence(t *testing.T) {
 				case systemPath:
 					fixtureValue(w, "systemname", "runtime-preview-test")
 				case base + "metadata/glwview":
-					fixtureValue(w, "glwview", view)
+					fixtureValue(w, "glwview", fileURL(view))
 				case base + "metadata/title":
 					fixtureValue(w, "title", "Test preview")
 				case base + "loading":
@@ -75,7 +88,10 @@ func TestPreviewRejectsSuccessWithoutRenderEvidence(t *testing.T) {
 			if mode == "valid" {
 				want = 0
 			}
-			cli(t, want, "preview", "--config", cfg, "--target", "tv", "--log-file", logPath, view)
+			_, diagnostic := cli(t, want, "preview", "--config", cfg, "--target", "tv", "--log-file", logPath, "--fixture", fixturePath, view)
+			if mode == "unreadable" && !strings.Contains(diagnostic, "file ACL remains in force") {
+				t.Fatal(diagnostic)
+			}
 		})
 	}
 }

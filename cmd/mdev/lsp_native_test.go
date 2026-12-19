@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -88,5 +89,59 @@ printf '{"ok":true}\n'
 	files, err := os.ReadDir(dir)
 	if err != nil || len(files) != 1 {
 		t.Fatalf("snapshot leak: %v, %v", files, err)
+	}
+}
+
+func TestNativeLSPDoctorAcceptsCAnalyzerRejection(t *testing.T) {
+	testNativeLSPDoctor(t, false)
+}
+
+func TestNativeLSPDoctorUsesTemporarySnapshot(t *testing.T) {
+	testNativeLSPDoctor(t, true)
+}
+
+func testNativeLSPDoctor(t *testing.T, checkTemp bool) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX fixture")
+	}
+	root, tmp := t.TempDir(), t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	bin := buildTestMdev(t)
+	meta := filepath.Join(root, "meta.json")
+	if err := os.WriteFile(meta, []byte(`{"glw":{"widgets":[{"name":"label","registered":true}],"functions":[{"name":"foo"}]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n"
+	if checkTemp {
+		script += `[ "$(dirname "$6")" = "$TMPDIR" ] || exit 42
+`
+	}
+	script += `if grep -q @ "$6"; then
+  if [ "$C_ANALYZER" = 1 ]; then
+    printf '{"file":"%s","line":1,"error":"Invalid char @"}\n' "$6"
+  else
+    printf '{"ok":false,"file":"%s","line":1,"error":"Unexpected @"}\n' "$6"
+  fi
+  exit 1
+fi
+printf '{"ok":true}\n'
+`
+	if !checkTemp {
+		t.Setenv("C_ANALYZER", "1")
+	}
+	analyzer := filepath.Join(root, "analyzer")
+	if err := os.WriteFile(analyzer, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(bin, "lsp", "doctor", "--core", root, "--metadata", meta, "--analyzer", analyzer).CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("OK lsp analyzer .view")) || !bytes.Contains(out, []byte("OK lsp analyzer .js")) {
+		t.Fatalf("doctor status %v: %s", err, out)
+	}
+	files, err := filepath.Glob(filepath.Join(tmp, ".movian-lsp-*"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("snapshot leak %v: %v", files, err)
 	}
 }

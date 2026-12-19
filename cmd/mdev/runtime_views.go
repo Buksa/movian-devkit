@@ -120,17 +120,17 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 	if e != nil {
 		return fail(e)
 	}
-	// Movian Go normalizes Plugin.path to file:// on Unix. Keep the
+	// Movian normalizes the viewpreview helper path to file://. Keep the
 	// preview request inside the runtime's existing access policy and
 	// spell local input paths in that same filesystem scheme.
-	viewPath := runtimePreviewPath(t.Runtime, abs)
+	viewPath := runtimePreviewPath(abs)
 	profile := map[string]string{"view": viewPath, "type": "raw", "request": time.Now().UTC().Format(time.RFC3339Nano)}
 	if *fixture != "" {
 		v, e := filepath.Abs(*fixture)
 		if e != nil {
 			return fail(e)
 		}
-		profile["fixture"] = runtimePreviewPath(t.Runtime, v)
+		profile["fixture"] = runtimePreviewPath(v)
 	}
 	b, e := json.Marshal(profile)
 	if e != nil {
@@ -167,6 +167,10 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 			confirmed = true
 		}
 		if strings.Contains(line, "viewpreview: ERROR:") || (strings.Contains(line, "GLW") && strings.Contains(line, "[ERROR]") && strings.Contains(line, abs)) {
+			if strings.Contains(line, "viewpreview: ERROR:") &&
+				strings.Contains(line, "not found or unreadable") {
+				return fail(fmt.Errorf("preview error: %s; use an existing, readable file inside the viewpreview helper's allowed area (Movian's file ACL remains in force)", line))
+			}
 			return fail(fmt.Errorf("preview error: %s", line))
 		}
 	}
@@ -232,9 +236,10 @@ func runtimeViewScan(root string, js bool) (map[string]runtimeViewStamp, error) 
 	return files, e
 }
 
-func runtimePreviewPath(runtimeName, path string) string {
-	if runtimeName == "movian-go" && strings.HasPrefix(path, "/") {
-		return "file://" + path
+func runtimePreviewPath(path string) string {
+	path = filepath.ToSlash(path)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
 	}
-	return path
+	return "file://" + path
 }

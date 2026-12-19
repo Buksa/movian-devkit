@@ -68,7 +68,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.1)
+## Native port preview (0.2.0-dev.2)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
@@ -76,3 +76,27 @@ not invoke Python as a fallback. The explicit `legacy` bridge stays available
 for commands and flags that have not reached parity. This is a development
 preview, **not** a complete replacement for the old toolchain. See
 [the port ledger](docs/PYTHON-PORT.md) for commands and known differences.
+
+### Named background sessions (0.2.0-dev.2, Unix)
+
+```sh
+mdev run --name plugin-dev --binary /checkout/movian/build.debug/movian -p /path/to/plugin page:home
+mdev session --name plugin-dev
+mdev stop --name plugin-dev
+```
+
+The named supervisor detaches from the shell. Its record gives the profile,
+log, control descriptor and detected HTTP port. Configure subsequent HTTP
+commands with that port on loopback and your own stable target witness.
+The process is not considered UI-ready merely because it started.
+A second live run of the same name is refused. Starting it again after
+shutdown reuses the profile; explicitly add `--wipe` to replace it.
+The per-user state is separate from Python mdev. An unnamed run is still
+foreground and can be stopped with its printed `--socket` descriptor.
+
+A C debug binary at `CORE/build.debug/movian` runs in the verified checkout
+root regardless of the caller's directory. Use `--core CORE` for a C
+binary built at a different path. A standalone Movian Go binary does not
+require a checkout. The Go CLI is the intended common tool for both engines;
+the SDK remains the plugin documentation and authoring layer. The old Python
+implementation is frozen; still-missing parity is tracked in PYTHON-PORT.md.

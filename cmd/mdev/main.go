@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-dev.1"
+const version = "0.2.0-dev.2"
 
 const usage = `mdev ` + version + `
 Usage:
@@ -24,7 +24,7 @@ Usage:
   mdev legacy --config FILE --target NAME -- [ARG...]
   mdev core [--core DIR]
   mdev core-doctor [--core DIR]
-  mdev run|stop [options]
+  mdev run|stop|session [options]
   mdev open|key|shot|props|log|reload|watch|preview [options]
   mdev viewdoc|types|typefloor [options]
   mdev agent|diag|stpp|smoke|lsp|metadata [command/options]
@@ -61,7 +61,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return code
 	}
 	switch args[0] {
-	case "run", "stop":
+	case "run", "stop", "session":
 		return runRuntimeSession(ctx, args, stdout, stderr)
 	case "open", "key", "shot", "props", "log", "reload":
 		return runRuntime(ctx, args, stdout, stderr)

@@ -35,15 +35,33 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	fail := func(e error) int { fmt.Fprintln(errs, "mdev:", e); return 1 }
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(errs)
-	if args[0] == "stop" {
-		socket := f.String("socket", "", "socket printed by mdev run")
+	if args[0] == "stop" || args[0] == "session" {
+		socket := f.String("socket", "", "control descriptor printed by mdev run")
+		name := f.String("name", "", "named session")
 		if e := f.Parse(args[1:]); e != nil {
 			if errors.Is(e, flag.ErrHelp) {
 				return 0
 			}
 			return 2
 		}
-		if f.NArg() != 0 || !filepath.IsAbs(*socket) || filepath.Base(*socket) != "control.json" {
+		if f.NArg() != 0 || (*name != "" && *socket != "") || (args[0] == "session" && *name == "") {
+			return 2
+		}
+		if args[0] == "session" {
+			state, err := runtimeNamedLookup(*name)
+			if err != nil {
+				return fail(err)
+			}
+			return encode(out, errs, state)
+		}
+		if *name != "" {
+			dir, err := runtimeNamedDir(*name, false)
+			if err != nil {
+				return fail(err)
+			}
+			*socket = filepath.Join(dir, "control.json")
+		}
+		if !filepath.IsAbs(*socket) || filepath.Base(*socket) != "control.json" {
 			return 2
 		}
 		info, e := os.Stat(filepath.Dir(*socket))
@@ -87,6 +105,10 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	ctx, stopSignals := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSignals()
 	binary := f.String("binary", "", "absolute Movian executable")
+	core := f.String("core", "", "C Movian checkout root")
+	name := f.String("name", "", "named background session")
+	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
+	namedOwner := f.Bool("named-owner", false, "internal: supervise named instance")
 	skin := f.String("skin", "", "skin directory")
 	libav := f.Bool("libav-log", false, "pass --libav-log")
 	language := f.String("language", "", "core UI language (English: en)")
@@ -102,8 +124,21 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		}
 		return 2
 	}
-	if !filepath.IsAbs(*binary) || f.NArg() > 1 {
+	if !filepath.IsAbs(*binary) || f.NArg() > 1 || (f.NArg() == 1 && strings.HasPrefix(f.Arg(0), "-")) {
 		return 2
+	}
+	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || *namedOwner)) {
+		return 2
+	}
+	if *name != "" && !*namedOwner {
+		if e := runtimeNamedDetach(ctx, args, out, errs); e != nil {
+			return fail(e)
+		}
+		return 0
+	}
+	workdir, e := runtimeWorkDir(*binary, *core)
+	if e != nil {
+		return fail(e)
 	}
 	for i, p := range plugins {
 		absolute, e := filepath.Abs(p)
@@ -133,29 +168,68 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		}
 		*skin = absolute
 	}
+	if *langDir == "" && workdir != "" {
+		*langDir = filepath.Join(workdir, "lang")
+	}
 	plans, e := runtimeSeedPlan(*binary, *language, *langDir, *dev, plugins, specs)
 	if e != nil {
 		return fail(e)
 	}
-	root, e := os.MkdirTemp("", "mdev-session-")
-	if e != nil {
-		return fail(e)
+	var stopConn net.Conn
+	stopOK := false
+	defer func() {
+		if stopConn == nil {
+			return
+		}
+		defer stopConn.Close()
+		if stopOK {
+			_ = stopConn.SetWriteDeadline(time.Now().Add(time.Second))
+			_, _ = io.WriteString(stopConn, "stopped\n")
+		}
+	}()
+	var root string
+	var lock *os.File
+	if *namedOwner {
+		root, e = runtimeNamedDir(*name, true)
+		if e != nil {
+			return fail(e)
+		}
+		lock, e = runtimeNamedAcquire(root)
+		if e != nil {
+			return fail(e)
+		}
+		defer lock.Close()
+	} else {
+		root, e = os.MkdirTemp("", "mdev-session-")
+		if e != nil {
+			return fail(e)
+		}
 	}
 	persistent, cache, socket, log := filepath.Join(root, "persistent"), filepath.Join(root, "cache"), filepath.Join(root, "control.json"), filepath.Join(root, "movian.log")
 	published := false
 	defer func() {
-		var cleanup string
-		if published {
-			cleanup = cache // Keep the advertised profile and log for debugging.
-		} else {
+		cleanup := cache
+		if !published && !*namedOwner {
 			cleanup = root
 		}
 		if err := os.RemoveAll(cleanup); err != nil {
 			fmt.Fprintln(errs, "mdev: could not clean session:", err)
 		}
 	}()
+	if *namedOwner {
+		for _, p := range []string{cache, socket, log, filepath.Join(root, "session.json")} {
+			if err := os.RemoveAll(p); err != nil {
+				return fail(err)
+			}
+		}
+		if *wipe {
+			if err := os.RemoveAll(persistent); err != nil {
+				return fail(err)
+			}
+		}
+	}
 	for _, d := range []string{persistent, cache} {
-		if e = os.Mkdir(d, 0700); e != nil {
+		if e = runtimePrivateDir(d); e != nil {
 			return fail(e)
 		}
 	}
@@ -197,21 +271,38 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		argv = append(argv, "--libav-log")
 	}
 	if f.NArg() == 1 {
-		if strings.HasPrefix(f.Arg(0), "-") {
-			return 2
-		}
 		argv = append(argv, f.Arg(0))
 	}
 	process := exec.Command(*binary, argv...)
+	process.Dir = workdir
 	process.Stdout, process.Stderr = logFile, logFile
 	// Separate group so terminal Ctrl-C reaches this supervisor once, which
 	// then directs shutdown to its own child process.
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if lock != nil {
+		// If this supervisor is killed unexpectedly, the child still holds
+		// the same flock until it exits (unless it closes inherited FDs).
+		// The active-PID marker remains an independent conservative guard.
+		process.ExtraFiles = []*os.File{lock}
+	}
 	if e = ctx.Err(); e != nil {
 		return fail(e)
 	}
+	if *namedOwner {
+		if e = runtimeNamedAtomic(root, "active", []byte("starting")); e != nil {
+			return fail(e)
+		}
+		defer os.Remove(filepath.Join(root, "active"))
+	}
 	if e = process.Start(); e != nil {
 		return fail(e)
+	}
+	if *namedOwner {
+		if e = runtimeNamedAtomic(root, "active", []byte(fmt.Sprint(process.Process.Pid))); e != nil {
+			_ = process.Process.Kill()
+			_ = process.Wait()
+			return fail(e)
+		}
 	}
 	wait := make(chan error, 1)
 	go func() { wait <- process.Wait() }()
@@ -239,7 +330,63 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			return
 		}
 	}()
-	status := encode(out, errs, map[string]any{"started": true, "ready_verified": false, "log": log, "socket": socket, "profile": persistent})
+	status := 0
+	if *namedOwner {
+		s := runtimeNamedState{Name: *name, Profile: persistent, Log: log, Socket: socket, Started: true, LeaseHeld: true}
+		timer := time.NewTimer(8 * time.Second)
+		tick := time.NewTicker(100 * time.Millisecond)
+	waitPort:
+		for {
+			s.Port = runtimeNamedPort(ctx, log, process.Process.Pid)
+			if s.Port > 0 {
+				break
+			}
+			select {
+			case e = <-wait:
+				timer.Stop()
+				tick.Stop()
+				return fail(fmt.Errorf("Movian exited before named session was ready: %v", e))
+			case <-ctx.Done():
+				status = 1
+				break waitPort
+			case <-timer.C:
+				break waitPort
+			case <-tick.C:
+			}
+		}
+		timer.Stop()
+		tick.Stop()
+		if status == 0 {
+			if e = runtimeNamedSave(root, s); e != nil {
+				status = fail(e)
+			} else {
+				status = encode(out, errs, s)
+			}
+		}
+		if status == 0 {
+			errs = io.Discard
+			if s.Port == 0 {
+				// Return a started session even if UI initialization was slow.
+				// Keep discovering under the same owned-child lifetime; a
+				// subsequent lookup can then pick up a late listener.
+				portCtx, cancelPort := context.WithTimeout(ctx, 30*time.Second)
+				done := make(chan struct{})
+				defer func() { cancelPort(); <-done }()
+				go func(state runtimeNamedState) {
+					defer close(done)
+					for runtimeSleep(portCtx, 500*time.Millisecond) == nil {
+						state.Port = runtimeNamedPort(portCtx, log, process.Process.Pid)
+						if state.Port > 0 {
+							_ = runtimeNamedSave(root, state)
+							return
+						}
+					}
+				}(s)
+			}
+		}
+	} else {
+		status = encode(out, errs, map[string]any{"started": true, "ready_verified": false, "log": log, "socket": socket, "profile": persistent})
+	}
 	published = status == 0
 	if published {
 		select {
@@ -249,14 +396,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			}
 			return 0
 		case <-ctx.Done():
-		case conn := <-request:
-			defer conn.Close()
-			defer func() {
-				if status == 0 {
-					conn.SetWriteDeadline(time.Now().Add(time.Second))
-					io.WriteString(conn, "stopped\n")
-				}
-			}()
+		case stopConn = <-request:
 		}
 	}
 	if e = process.Process.Signal(os.Interrupt); e != nil && !errors.Is(e, os.ErrProcessDone) {
@@ -264,10 +404,12 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	}
 	select {
 	case <-wait:
+		stopOK = status == 0
 		return status
 	case <-time.After(5 * time.Second):
 		_ = process.Process.Kill()
 		<-wait
+		stopOK = status == 0
 		return status
 	}
 }

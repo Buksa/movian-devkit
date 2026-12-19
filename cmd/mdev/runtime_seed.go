@@ -151,18 +151,72 @@ func runtimeSeedScalar(value string, plugin bool) (any, error) {
 }
 
 func runtimeWriteSeeds(persistent string, plan map[string]map[string]any) error {
+	updates := make(map[string][]byte, len(plan))
 	for rel, settings := range plan {
+		if !filepath.IsLocal(rel) {
+			return errors.New("seed file must be inside the profile")
+		}
 		path := filepath.Join(persistent, rel)
-		data, e := json.Marshal(settings)
-		if e != nil {
-			return e
+		// Retained profiles can contain data from a previous run. Never
+		// follow profile-provided symlinks when applying explicit overrides.
+		dir := persistent
+		for _, part := range strings.Split(filepath.Dir(filepath.Clean(rel)), string(os.PathSeparator)) {
+			dir = filepath.Join(dir, part)
+			if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+				return err
+			}
+			info, err := os.Lstat(dir)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return errors.New("seed directory must be a real profile directory")
+			}
 		}
-		if e = os.MkdirAll(filepath.Dir(path), 0700); e != nil {
-			return e
+		data := map[string]json.RawMessage{}
+		if info, err := os.Lstat(path); err == nil {
+			if !info.Mode().IsRegular() {
+				return errors.New("seed destination must be a regular profile file")
+			}
+			b, err := runtimeReadBounded(path, maxConfigBytes)
+			if err != nil {
+				return err
+			}
+			if err = json.Unmarshal(b, &data); err != nil || data == nil {
+				return errors.New("existing profile settings are not a JSON object")
+			}
+		} else if !os.IsNotExist(err) {
+			return err
 		}
-		if e = os.WriteFile(path, data, 0600); e != nil {
-			return e
+		for k, v := range settings {
+			raw, err := json.Marshal(v)
+			if err != nil {
+				return err
+			}
+			data[k] = raw
+		}
+		b, err := json.Marshal(data)
+		if err != nil {
+			return err
+		}
+		updates[path] = b
+	}
+	for path, b := range updates {
+		if err := runtimeInstallSeed(path, b); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func runtimeInstallSeed(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".mdev-seed-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err := runtimeWriteAndClose(f, data); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }

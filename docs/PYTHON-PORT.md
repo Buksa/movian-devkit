@@ -77,3 +77,62 @@ the Go CLI.
   different log. Unix foreground sessions handle SIGINT/SIGTERM/SIGHUP
   and clean their cache after exit; their reported profile and log remain.
   A session that fails before reporting its paths is cleaned up entirely.
+
+## Review fixes (0.2.0-dev.2)
+
+- A known scheme can have an empty payload (`settings:`). A witnessed
+  target remains usable there. The normal same-page navigation guard is
+  unchanged.
+- C Movian runs with the checkout as its working directory when the debug
+  binary is under `CORE/build.debug/movian`, or when `--core CORE` is
+  supplied. Both paths validate the C source markers and runtime resource
+  directories before launch. A standalone Movian Go binary needs no core.
+- GLW Preview sends local views and fixtures as `file://` paths on C Movian
+  and Movian Go. Unreadable input explains the development helper's allowed
+  directories; the CLI does not relax the runtime's ACL.
+- `lsp doctor` accepts the C analyzer's real exit-1 JSON diagnostic without
+  an `ok` key, and writes its test snapshots in the system temp directory.
+  Editor-buffer diagnostics keep their existing source-adjacent snapshots
+  so relative includes keep resolving correctly.
+- Unix `run --name NAME`, `session --name NAME` and `stop --name NAME`
+  provide detached startup, lookup and token-based shutdown. State is under
+  the OS user config directory in `movian-devkit/sessions/NAME` (0700),
+  separate from Python's state. A lock excludes duplicate starts; if a
+  leftover ownership record cannot be proved stale, starting fails closed.
+  Shutdown sends SIGINT to the directly started child and escalates only
+  to that child if needed. No PID from state is signaled. A named profile
+  persists unless `--wipe` is explicitly used; seed overrides preserve
+  other keys in the retained settings.
+- The C listener log supplies its port. Movian Go 8.4.6 doesn't log its
+  successful listener/fallback port, so Linux discovers it by matching
+  listening socket inodes to the started process and probing only loopback.
+  If not observable, `port:0` means unknown; lookup can pick up a late port.
+  The last start record and `lease_held` do not certify UI readiness.
+  mdev's control traffic is loopback-only; this does not change the
+  engine's own HTTP bind policy.
+
+### Regression evidence
+
+Each row was checked green on Go 1.23.12 on Linux and red with the same
+test in a scratch copy reverting the corresponding production behavior.
+
+| Behavior | Regression test | Failure with the fix reverted |
+| --- | --- | --- |
+| Scheme-only navigation | `TestProbeSchemeOnlyRoute` | Probe rejects `settings:` as unrecognizable. |
+| C working directory | `TestRuntimeCWorkingDirectory/inferred` | Compiled CLI starts the child in the caller directory. |
+| Preview URI | `TestPreviewRejectsSuccessWithoutRenderEvidence/valid` | Fixture rejects the bare C paths and rendering is not confirmed. |
+| Preview ACL hint | `TestPreviewRejectsSuccessWithoutRenderEvidence/unreadable` | Failure no longer explains the access restriction. |
+| C analyzer rejection | `TestNativeLSPDoctorAcceptsCAnalyzerRejection` | Doctor reports “invalid input accepted”. |
+| Doctor temporary location | `TestNativeLSPDoctorUsesTemporarySnapshot` | Fixture refuses the snapshot outside system temp. |
+| Named lifecycle, lookup and profile reuse/wipe | `TestNamedSessionsCLI` | Without the named lifecycle, the CLI rejects start. |
+| Stale ownership | `TestNamedSessionStaleSafety` | An ambiguous pending marker is accepted. |
+| Linux port fallback | `TestNamedSessionOwnedHTTPPortFallback` | The owned ephemeral port is not discovered. |
+| Current session lease | `TestNamedSessionLookupRefreshesLease` | Lookup incorrectly reports a held lease after it was released. |
+| Retained profile and seed overrides | `TestRuntimeSeedsPreserveExistingProfile` | Updating one key discards unrelated settings. |
+
+A live 8.4.6 Linux Movian Go build in an isolated loopback namespace
+also passed named start, ephemeral-port discovery with 42000 occupied,
+lookup, duplicate-name refusal and token-based stop. The exact C binary
+from the supplied report was not rerun here; C branch behavior was
+verified through compiled CLI regressions and the analyzer contract.
+Reload/watch still report dispatch, not verified per-plugin outcomes.

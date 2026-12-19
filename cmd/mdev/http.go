@@ -217,5 +217,5 @@ func (c client) probe(ctx context.Context, name string, t target) (probeResult, 
 
 func looksLikeNavigationURL(s string) bool {
 	i := strings.IndexByte(s, ':')
-	return i > 0 && i < len(s)-1 && modelType.MatchString(s[:i])
+	return i > 0 && modelType.MatchString(s[:i])
 }
