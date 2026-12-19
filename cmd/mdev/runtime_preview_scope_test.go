@@ -5,16 +5,18 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 )
 
-func TestDev9NamedPreview(t *testing.T) {
+func TestDev10NamedPreview(t *testing.T) {
 	mdev := buildTestMdev(t)
 	d := t.TempDir()
 	t.Setenv("HOME", d)
@@ -73,16 +75,18 @@ func TestDev9NamedPreview(t *testing.T) {
 	}
 	cfg := configFile(t, target{Runtime: "movian-go", Binary: worker})
 	for _, test := range []struct {
-		name      string
-		args      []string
-		hasHelper bool
+		name       string
+		args       []string
+		helperMode string
 	}{
-		{"automatic", []string{"--binary", worker, "--core", core}, true},
-		{"no-duplicate", []string{"--binary", worker, "--core", core, "-p", helper}, true},
-		{"opt-out", []string{"--binary", worker, "--core", core, "--no-preview-helper"}, false},
-		{"go", []string{"--config", cfg, "--target", "tv"}, false},
+		{"automatic", []string{"--binary", worker, "--core", "none"}, "embedded"},
+		{"no-duplicate", []string{"--binary", worker, "--core", core, "-p", helper}, "explicit"},
+		{"explicit-opt-out", []string{"--binary", worker, "--core", core, "--no-preview-helper", "-p", helper}, "explicit"},
+		{"opt-out", []string{"--binary", worker, "--core", core, "--no-preview-helper"}, ""},
+		{"go", []string{"--config", cfg, "--target", "tv"}, "embedded"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("MDEV_TEST_PREVIEW_GO", strconv.FormatBool(test.name == "go"))
 			defer func() { _, _ = execNamedFixture(t, mdev, "stop", "--name", test.name) }()
 			args := append([]string{"run", "--name", test.name, "-p", plugin, "-p", plugin2}, test.args...)
 			receipt := run(args...)
@@ -94,21 +98,30 @@ func TestDev9NamedPreview(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			helper, _ := filepath.EvalSymlinks(helper)
-			want := 0
-			if test.hasHelper {
-				want = 1
+			embedded := filepath.Join(filepath.Dir(state.Profile), "cache", "viewpreview")
+			paths := map[string]string{"explicit": helper, "embedded": embedded}
+			for mode, path := range paths {
+				want := 0
+				if mode == test.helperMode {
+					want = 1
+				}
+				if count := strings.Count(string(log), "fixture loaded -p "+path+"\n"); count != want {
+					t.Fatalf("%s helper launch count %d, want %d:\n%s", mode, count, want, log)
+				}
 			}
-			if count := strings.Count(string(log), "fixture loaded -p "+helper+"\n"); count != want {
-				t.Fatalf("helper launch count %d, want %d:\n%s", count, want, log)
-			}
-			if test.name == "go" {
-				fail("unavailable on Movian Go", "preview", "--name", test.name, view)
+			if test.helperMode == "embedded" {
+				for _, path := range []string{"plugin.json", "viewpreview.js", "views/error.view"} {
+					got, err := os.ReadFile(filepath.Join(embedded, path))
+					want, embedErr := embeddedPreviewHelper.ReadFile("viewpreview/" + path)
+					if err != nil || embedErr != nil || string(got) != string(want) {
+						t.Fatalf("embedded asset %s not extracted: %v %v", path, err, embedErr)
+					}
+				}
 			}
 			if test.name == "opt-out" {
 				fail("no viewpreview helper", "preview", "--name", test.name, view)
 			}
-			if test.name == "automatic" {
+			if test.name == "automatic" || test.name == "go" {
 				for _, p := range []string{outside, escape} {
 					fail("outside this session's dev plugin directories", "preview", "--name", test.name, p)
 				}
@@ -117,6 +130,29 @@ func TestDev9NamedPreview(t *testing.T) {
 				staged, err := filepath.Glob(filepath.Join(state.Profile, "plugins", previewStorageID, "mdev-preview-*"))
 				if err != nil || len(staged) != 1 {
 					t.Fatalf("staging not isolated: %v %v", staged, err)
+				}
+				renders := func() []string {
+					t.Helper()
+					dirs, err := filepath.Glob(filepath.Join(staged[0], "render-*"))
+					if err != nil || len(dirs) != 1 {
+						t.Fatalf("expected one active render: %v %v", dirs, err)
+					}
+					return dirs
+				}
+				first := renders()[0]
+				lock, err := runtimeLockPreviewStage(staged[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				fail("another preview is running", "preview", "--name", test.name, "--fixture", fixture, view)
+				lock.Close()
+				fail("outside this session's dev plugin directories", "preview", "--name", test.name, "--fixture", outside, view)
+				if latest := renders()[0]; latest != first {
+					t.Fatalf("failed preview replaced the active render")
+				}
+				run("preview", "--name", test.name, "--fixture", fixture, view)
+				if latest := renders()[0]; latest == first {
+					t.Fatalf("render not replaced")
 				}
 				run("stop", "--name", test.name)
 				if _, err := os.Stat(staged[0]); !os.IsNotExist(err) {
@@ -128,8 +164,8 @@ func TestDev9NamedPreview(t *testing.T) {
 }
 
 // A socket-level fixture, not a substitute for a live M7 run. Enforces
-// the C helper's raw storage prefix and checks the real wrapper payload.
-func dev9FixtureRender(t *testing.T, w http.ResponseWriter, route, profile string) string {
+// the raw C or file:// Go storage prefix and checks the wrapper payload.
+func dev10FixtureRender(t *testing.T, w http.ResponseWriter, route, profile string) string {
 	t.Helper()
 	fail := func(err any) string {
 		t.Error(err)
@@ -145,12 +181,22 @@ func dev9FixtureRender(t *testing.T, w http.ResponseWriter, route, profile strin
 		return fail(err)
 	}
 	storage := filepath.Join(profile, "plugins", previewStorageID) + string(os.PathSeparator)
+	urlStorage := os.Getenv("MDEV_TEST_PREVIEW_GO") == "true"
+	if urlStorage {
+		storage = runtimePreviewPath(storage)
+	}
+	localPath := func(p string) string {
+		if urlStorage {
+			return strings.TrimPrefix(p, "file://")
+		}
+		return p
+	}
 	for _, key := range []string{"view", "fixture"} {
 		if !strings.HasPrefix(cfg[key], storage) {
 			return fail("not inside helper ACL: " + cfg[key])
 		}
 	}
-	wrapper, err := os.ReadFile(cfg["view"])
+	wrapper, err := os.ReadFile(localPath(cfg["view"]))
 	if err != nil {
 		return fail(err)
 	}
@@ -159,11 +205,19 @@ func dev9FixtureRender(t *testing.T, w http.ResponseWriter, route, profile strin
 		!strings.HasPrefix(url, "file://") {
 		return fail("unexpected wrapper: " + string(wrapper))
 	}
-	data, err := os.ReadFile(cfg["fixture"])
+	data, err := os.ReadFile(localPath(cfg["fixture"]))
 	if err != nil || !json.Valid(data) {
 		return fail("fixture unreadable in helper storage")
 	}
 	fmt.Println("viewpreview: showing " + cfg["view"] + " fixture=" + cfg["fixture"])
 	w.WriteHeader(http.StatusFound)
 	return cfg["view"]
+}
+
+func TestDev10PreviewFlagUsage(t *testing.T) {
+	out, err := exec.Command(buildTestMdev(t), "preview", "--name", "dev", "views/test.view", "--fixture", "test.json").CombinedOutput()
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 2 || !strings.Contains(string(out), "put flags before VIEW") {
+		t.Fatalf("expected exit 2 with usage, got %v: %s", err, out)
+	}
 }

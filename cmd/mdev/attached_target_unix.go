@@ -7,9 +7,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 )
 
 func resolveNamedTarget(name string) (attachedTarget, error) {
@@ -59,6 +62,15 @@ func resolveNamedTarget(name string) (attachedTarget, error) {
 	}
 	return attachedTarget{
 		PreviewHelper: state.PreviewHelper, PreviewStage: state.PreviewStage, Profile: state.Profile,
+		previewLock: func() (io.Closer, error) {
+			if err := check(); err != nil {
+				return nil, err
+			}
+			if err := runtimeValidatePreviewStage(state.Profile, state.PreviewStage); err != nil {
+				return nil, err
+			}
+			return runtimeLockPreviewStage(state.PreviewStage)
+		},
 		Name: name, Log: state.Log, Plugins: state.Plugins,
 		target: target{Runtime: runtime, URL: "http://" + address, ExpectedSystemName: expect},
 		check:  check,
@@ -69,4 +81,20 @@ func resolveNamedTarget(name string) (attachedTarget, error) {
 			return dialNamedRuntime(ctx, address, state, check)
 		},
 	}, nil
+}
+
+func runtimeLockPreviewStage(stage string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(stage, "preview.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			err = errors.New("another preview is running in this session; retry after it finishes")
+		}
+		return nil, err
+	}
+	return f, nil
 }

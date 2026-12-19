@@ -52,6 +52,7 @@ type attachedTarget struct {
 	Name, Log                            string
 	Plugins                              []string
 	PreviewHelper, PreviewStage, Profile string
+	previewLock                          func() (io.Closer, error)
 	target
 	dial  func(context.Context, string, string) (net.Conn, error)
 	check func() error

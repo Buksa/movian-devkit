@@ -219,7 +219,7 @@ func TestDev5NamedFixture(t *testing.T) {
 		case "/api/open":
 			if preview && strings.HasPrefix(r.URL.Query().Get("url"), "viewpreview:show:") {
 				current = r.URL.Query().Get("url")
-				currentView = dev9FixtureRender(t, w, current, persistent)
+				currentView = dev10FixtureRender(t, w, current, persistent)
 				return
 			}
 			if gate == "" || (present(gate+".frame") && current == "page:home") {

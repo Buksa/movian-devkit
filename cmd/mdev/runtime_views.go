@@ -42,15 +42,16 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 	if e := namedSelectorConflict(f, "log-file", "plugin"); e != nil {
 		return fail(e)
 	}
-	if (cmd == "watch" && f.NArg() != 0) || (cmd == "preview" && (f.NArg() != 1 || (*log == "" && selection.session == "") || (*shot && *dest == ""))) {
+	if cmd == "preview" && (f.NArg() != 1 || (*log == "" && selection.session == "") || (*shot && *dest == "")) {
+		fmt.Fprintln(errs, "Usage: mdev preview [flags] VIEW (put flags before VIEW; use --name NAME or --log-file LOG; --shot needs --out)")
+		return 2
+	}
+	if cmd == "watch" && f.NArg() != 0 {
 		return 2
 	}
 	t, e := selection.resolve(ctx)
 	if e != nil {
 		return fail(e)
-	}
-	if cmd == "preview" && t.Runtime == "movian-go" {
-		return fail(errors.New("preview is unavailable on Movian Go: it has no viewpreview helper"))
 	}
 	if t.URL == "" || !t.hasWitness() {
 		return fail(errors.New("runtime views require URL and matching stable target witness"))
@@ -142,7 +143,15 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 			initial = next
 		}
 	}
-	abs, viewPath, fixturePath, e := runtimePreviewInputs(t, f.Arg(0), *fixture)
+	var lock io.Closer
+	if t.PreviewStage != "" && t.previewLock != nil {
+		lock, e = t.previewLock()
+		if e != nil {
+			return fail(e)
+		}
+		defer lock.Close()
+	}
+	abs, viewPath, fixturePath, renderDir, e := runtimePreviewInputs(t, f.Arg(0), *fixture)
 	if e != nil {
 		return fail(e)
 	}
@@ -200,6 +209,14 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 	cancelProp()
 	if err != nil || !view.hasValue() || view.Value != viewPath {
 		return fail(errors.New("active page did not expose the expected GLW view"))
+	}
+	if renderDir != "" {
+		if e = t.check(); e != nil {
+			return fail(e)
+		}
+		if e = runtimePrunePreviewRenders(renderDir); e != nil {
+			fmt.Fprintln(errs, "mdev: could not clean earlier preview:", e)
+		}
 	}
 	if *shot {
 		return runRuntime(ctx, append(append([]string{"shot"}, selection.args()...), "--out", *dest), out, errs)

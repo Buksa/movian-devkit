@@ -119,7 +119,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	name := f.String("name", "", "named background session")
 	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session UI readiness budget (up to 2m)")
-	noPreviewHelper := f.Bool("no-preview-helper", false, "do not auto-load the C viewpreview helper")
+	noPreviewHelper := f.Bool("no-preview-helper", false, "do not load the embedded viewpreview helper")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
 	parse := args[1:]
 	namedOwner := len(parse) > 0 && parse[0] == "--named-owner"
@@ -218,8 +218,9 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		plugins[i] = absolute
 	}
 	helper, autoHelper := "", false
-	if namedOwner && !standaloneGo {
-		helper, autoHelper = runtimeFindPreviewHelper(workdir, plugins, *noPreviewHelper)
+	if namedOwner {
+		helper = runtimeFindPreviewHelper(plugins)
+		autoHelper = helper == "" && !*noPreviewHelper
 	}
 	if *skin != "" {
 		absolute, e := filepath.Abs(*skin)
@@ -298,6 +299,12 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	for _, d := range []string{persistent, cache} {
 		if e = runtimePrivateDir(d); e != nil {
 			return fail(e)
+		}
+	}
+	if autoHelper {
+		helper, e = runtimeWritePreviewHelper(cache)
+		if e != nil {
+			return fail(fmt.Errorf("prepare embedded viewpreview helper: %w", e))
 		}
 	}
 	previewStage := ""
