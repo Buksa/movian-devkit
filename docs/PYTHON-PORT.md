@@ -16,9 +16,9 @@ automation off the old tool just because the Go command has the same name.
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc` | Verify Windows launchers/symlinks and test more doc drift cases; TypeScript compiler stays external. |
 | Runtime ownership | Unix foreground and named detached sessions, lookup, token-based stop, profile reuse and wipe, named UI readiness | Foreground UI readiness, recovery from a forcibly killed supervisor while its child is still alive, descendant cleanup and Windows support. |
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Verified reload uses the C/Go log delta, not an action correlation ID. Preview requires the JS helper already loaded; no implicit install. |
-| GLW | Named and attached `preview`, offline `check views` | Confirm named preview on M7, including GLW assets, and verify remote shared paths before claiming support. |
+| GLW | Named and attached `preview`, recursive offline `check views` with deduplicated include diagnostics | Confirm named preview on M7, including GLW assets, and verify remote shared paths before claiming support. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
-| Smoke | `smoke list`, attached `smoke run` including preview | Auto-start and plugin lifecycle, popup parked-route teardown, JS reload assertions, native GDB wedge collection. |
+| Smoke | Named auto-start/reuse, parked-popup teardown, verified JS/GLW reload and all eight Python definitions | Live M7 pass/fail comparison, Go-specific trace/evidence differences, exact Python reports and GDB wedge collection. |
 | X11 helpers | `x11 key/move/drag/wheel` with xdotool on a chosen local X11 display | Optional xdotool backend (not bundled); not a generic Wayland/Win/macOS input backend. |
 | Language server / JavaScript | `lsp --stdio`, `lsp doctor`, offline `check js` | Native movian-analyze remains external; parity still requires async edits, included-file diagnostics, source fingerprints, and broader completion/indexing checks. |
 | Metadata | `metadata verify --artifacts DIR` | This checks finished artifacts only. No source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration yet. |
@@ -514,3 +514,66 @@ other platform builds do not establish runtime behavior.
 | Go needs a staged URI, not the direct C route spelling | `TestDev10NamedPreview/go` | Sent raw paths instead of URIs: the Go fixture refused the request. The real 8.4.6 run also failed when the helper did not adapt the URI for its raw storage ACL. |
 | Trailing preview options return silent exit 2 | `TestDev10PreviewFlagUsage` | Removed the usage line: exit 2 no longer gave the flag-order hint. |
 | Successful preview leaves old render dirs, or overlapping commands can race | `TestDev10NamedPreview/{automatic,go}` | Disabled pruning: multiple render dirs remained. Weakened the exclusive lock: the overlapping preview was no longer refused. |
+
+## Changes (0.2.0-dev.11)
+
+### Offline source checks
+
+Discovery is recursive and sorted for both kinds. It ignores dependency,
+test and dot-directories and treats an empty result as usage error unless
+`--allow-empty` is set. A GLW include diagnostic is keyed by its actual
+file, line and message, not by the including file. All affected inputs
+remain failed. The real pinned C analyzer reproduced the formerly
+duplicate unterminated-quote diagnostic; dev.11 prints it once.
+
+### Smoke lifecycle and parity
+
+- Named smoke uses the standard witnessed supervisor and passes the
+  selected definitions' unique dev plugin roots at launch. C definitions
+  resolve relative plugin and asset paths at the checkout root; custom
+  definitions resolve relative to their JSON. A definition does not
+  select an arbitrary executable: the launch options and normal runtime
+  discovery do. Explicit attaches do not launch or stop anything.
+- The private startup receipt pins the instance and contains its exact
+  stop capability; neither is emitted in public JSON. Smoke does not
+  stop by name. It stops only an instance it started, after success or
+  failure, and cannot stop a replacement with the same name. Unlike the
+  Python `_ensure_running_with` implementation, an existing instance is
+  never reconciled by relaunching it.
+- Parked-popup steps inspect the queue before opening, verify fresh
+  navigation and the parked state, send Cancel to the attributable popup
+  and require the queue to drain. Popup children have no persistent ID
+  in the HTTP inspector: ambiguous multiple entries are refused instead
+  of blindly dismissed. Use a disposable session without concurrent UI
+  input so unrelated popups cannot replace the observed child.
+- Reload steps require the same fresh GLW/JS logs as `mdev reload`.
+  Every tracked development plugin must have a fresh JS outcome. Without
+  that evidence, a known Go target fails with
+  `Movian Go reports no reload evidence`, not a silent timeout or pass.
+- The eight pinned Python definitions use only supported steps:
+  `health`, `open` (including `expect_popup`), `preview`, `action`,
+  `reload`, `assert_prop`, `assert_log`, `shot` and `sleep`.
+  Other verbs are rejected by name. Missing child checks consult the
+  parent first, so `preview-demo` cannot add the missing node it is
+  supposed to check for. Python's collection/reporting and GDB wedge
+  handling are not ported.
+
+References: pinned [smoke.py](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/mdevlib/smoke.py),
+[harness.py](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/mdevlib/harness.py)
+and [scenario JSON](https://github.com/Buksa/movian/tree/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/smokes).
+
+| Regression | Guard | Red check |
+| --- | --- | --- |
+| Source discovery misses nested views/JS or reads ignored directories | `TestCheckViewsCLI`, `TestCheckJSCLI` | Restored restricted discovery and removed directory skipping separately: the view fixture failed. |
+| An empty search passes accidentally or cannot be explicitly allowed | `TestCheckEmptyDiscovery` | Forced empty success and disabled the opt-out separately: both failed. |
+| An include diagnostic is repeated or an affected input falsely passes | `TestCheckIncludeDiagnosticOnce` | Disabled deduplication: the shared diagnostic appeared twice. |
+| Smoke fails to launch or clean up its own session | `TestSmokeNamedAutoStart` | Disabled auto-start and cleanup separately: fresh run failed, then left the lease held. The guard also checks reuse, replacement safety, required plugins and public receipt redaction. |
+| A route is called parked without a fresh attributable popup, or the wrong popup is answered | `TestSmokePopupLifecycle` | Removed baseline/ready checks and changed Cancel to Ok separately: the test detected false attribution or wrong action. |
+| A popup POST is mistaken for release | `TestSmokePopupLifecycle` | Skipped HTTP status and drain checks separately: rejected dispatch or a stuck queue was misreported. |
+| Reload passes without fresh per-plugin evidence, accepts compile/GLW errors, or Go lacks a diagnosis | `TestSmokeReloadEvidence`, `TestSmokeReloadAttachedGoDiagnostic` | Removing each check made the corresponding failure or Go diagnostic assertion fail. |
+| An absent assertion mutates the inspected tree by requesting a missing leaf | `TestSmokeAbsentPropDoesNotReadMissingLeaf` | Bypassed parent inspection: the fixture observed the unwanted GET. |
+
+M7 still needs a live run of all eight definitions against the same
+core/build used by the Python harness. Pay particular attention to the
+parked route running again after Cancel, JS reload logs for the loaded
+viewpreview plugin, and the before/after node count in `preview-demo`.

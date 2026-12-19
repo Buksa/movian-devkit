@@ -102,7 +102,7 @@ func smokeValidate(s smokeStep) error {
 			return errors.New("sleep must be between 0 and 5 seconds")
 		}
 	default:
-		return fmt.Errorf("unknown smoke verb %q", s.Do)
+		return fmt.Errorf("unsupported smoke step %q (supported: health, open, preview, action, reload, assert_prop, assert_log, shot, sleep)", s.Do)
 	}
 	return nil
 }
@@ -255,6 +255,31 @@ func smokeValue(path string, p property) any {
 	}
 	return p.Value
 }
+
+// HTTP prop lookup can create a missing leaf. Use the parent's registered
+// child list for absent assertions before resolving that leaf.
+func (r smokeRunner) assertionValue(ctx context.Context, s smokeStep) (any, error) {
+	if s.Absent != nil {
+		i := strings.LastIndexByte(s.Path, '/')
+		parent, leaf := s.Path[:i], s.Path[i+1:]
+		if validPropPath(parent) && !strings.HasPrefix(leaf, "*") {
+			p, err := r.c.prop(ctx, r.t.URL, parent)
+			if errors.Is(err, propertyStatus(http.StatusNotFound)) ||
+				(err == nil && p.isDirectory() && !slices.Contains(p.Children, leaf)) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	p, err := r.c.prop(ctx, r.t.URL, s.Path)
+	if errors.Is(err, propertyStatus(http.StatusNotFound)) && s.Absent != nil {
+		return nil, nil
+	}
+	return smokeValue(s.Path, p), err
+}
+
 func (r smokeRunner) shot(ctx context.Context, dest string) (string, error) {
 	b, _, _, e := runtimeCapture(ctx, r.c, r.t.URL)
 	if e != nil {
@@ -410,10 +435,9 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 			}
 		}
 		for {
-			p, e := r.c.prop(wait, r.t.URL, s.Path)
+			val, e := r.assertionValue(wait, s)
 			missingPopupQueue := s.Path == smokePopupPath && errors.Is(e, propertyStatus(http.StatusNotFound))
 			if e == nil || missingPopupQueue {
-				val := smokeValue(s.Path, p)
 				if missingPopupQueue || (s.Path == smokePopupPath && val == nil) {
 					val = float64(0)
 				}
@@ -457,7 +481,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	fail := func(code int, e error) (int, bool) { fmt.Fprintln(stderr, "mdev smoke:", e); return code, true }
 	if len(args) < 2 || args[1] == "--help" || args[1] == "-h" {
-		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--allow-ui-actions] [--log-file FILE] [--out-dir DIR] [--json]")
+		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--core DIR] [--binary FILE | --launch-target NAME] [--allow-ui-actions] [--log-file FILE] [--out-dir DIR] [--json]")
 		if len(args) < 2 {
 			return 2, true
 		}

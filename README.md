@@ -78,22 +78,25 @@ Most successful native commands emit a JSON value on stdout; offline checks emit
 Run from the root of the plugin so GLW includes resolve against it.
 Neither command starts Movian:
 
-- `mdev check js [FILES...]` runs the C analyzer's Duktape compile
-  check. Without files it checks `plugin.json`'s `file` entry, root
-  `*.js`, and JS under `lib/` and `vendor/`.
-- `mdev check views [FILES...]` runs the GLW file loader, lexer,
-  preprocessor, and parser. Without files it checks all `.view`
-  files under `views/`. The default skin is `<core>/glwskins/flat`;
-  override with `--skin DIR`.
+- `mdev check js [FILES...]` runs the C analyzer's Duktape compile check.
+- `mdev check views [FILES...]` runs the GLW loader, lexer, preprocessor
+  and parser. The default skin is `<core>/glwskins/flat`; override it
+  with `--skin DIR`.
 
-Auto-discovery skips `node_modules/` and `test/`. Put options before
-file arguments. Both commands find `build.debug/movian-analyze` under
-`--core DIR` (or `MOVIAN_CORE`, then the current directory). Build it
-with `make movian-analyze` in the configured core or pass an existing
-executable with `--analyzer FILE`. Each file prints `OK` or a
-`file:line: message` diagnostic (line 0 if unavailable). `--json`
-prints one JSON record per file. Exit codes: 0 all passed, 1 check
-failed, 2 usage or analyzer unavailable.
+Without file arguments, each command searches the whole plugin tree in
+stable order. Discovery skips `node_modules/`, `test/`, `tests/`, and
+dot-directories. Put options before file arguments. An empty result is
+exit 2 unless you pass `--allow-empty`.
+
+Both commands find `build.debug/movian-analyze` under `--core DIR` (or
+`MOVIAN_CORE`, then the current directory). Build it with
+`make movian-analyze` in the configured core, or use `--analyzer FILE`.
+Each file reports OK or failure. An include error is printed once at
+its actual file and line; including files still fail. `--json` emits
+one record per input (`input`, diagnostic `file`, `ok`, `line`, and
+`error` when present); repeated diagnostics use `duplicate:true`.
+Exit codes: 0 all passed, 1 a check failed, 2 usage or analyzer
+unavailable.
 
 These are static checks, not runtime tests: they don't run plugin
 routes or resolve `require()` imports, evaluate GLW expressions,
@@ -142,7 +145,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.10)
+## Native port preview (0.2.0-dev.11)
 
 The Go binary includes native runtime control, diagnostics, STPP, GLW
 preview, smoke scenarios, offline source checks, and a language server. It does
@@ -187,6 +190,32 @@ paths, are used with `--name`. With no `--out`, a named shot saves a
 timestamped local image under the session directory; `--if-changed`
 uses a stable filename there. Smoke still requires `--allow-ui-actions`
 for scenarios that drive the UI.
+
+#### Smoke scenarios
+
+```sh
+mdev smoke list --core /path/to/movian
+mdev smoke run all --name smoke --core /path/to/movian --allow-ui-actions
+```
+
+On Unix, an unused `--name` starts a named session with the plugins the
+selected scenarios declare and the preview helper. It stops that session
+on success or failure. A running session is reused, never restarted or
+stopped by smoke; if it lacks a required plugin, choose another
+`--name`. Named screenshots default to a unique private output
+directory; override with `--out-dir DIR`. For Movian Go auto-start,
+point `--launch-target NAME` at a Go binary in `mdev.json` (or a
+`--launch-config FILE`); `--core` still locates the C scenario assets,
+not the Go runtime's working directory. An explicit `--binary FILE`
+overrides auto-start discovery without selecting a runtime label.
+
+Run only trusted smoke definitions; their declared dev plugins run in
+Movian. Popup steps require a named session and an empty pre-open popup
+queue. They decline an attributable parked popup, never confirm it, and
+fail if cleanup cannot be verified. JS reload assertions need fresh
+per-plugin log evidence; a missing result fails the step, including on
+Movian Go builds that do not log JS reloads. UI steps still require
+`--allow-ui-actions`.
 
 #### Preview a plugin view
 

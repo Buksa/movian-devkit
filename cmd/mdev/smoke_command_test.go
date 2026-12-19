@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -26,5 +27,31 @@ func TestSmokeCLIAttached(t *testing.T) {
 		if code != 0 || !ok || !strings.Contains(stdout.String(), `"name":"test"`) {
 			t.Fatalf("%d %t %s %s", code, ok, stdout.String(), stderr.String())
 		}
+	}
+}
+
+func TestSmokeAbsentPropDoesNotReadMissingLeaf(t *testing.T) {
+	const parent = "global/navigators/current/currentpage/model/nodes"
+	const leaf = parent + "/definitely-missing-issue152"
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/prop/"+leaf {
+			t.Error("GET would create a missing leaf")
+			w.Header().Set("Content-Type", "text/plain")
+			fmt.Fprintln(w, "definitely-missing-issue152 (ref:1 xref:0) is a (void)")
+			return
+		}
+		if r.URL.Path != "/api/prop/"+parent {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintln(w, "nodes (ref:1 xref:0) is a directory\n  *0")
+	}))
+	defer s.Close()
+	c := newClient()
+	defer c.CloseIdleConnections()
+	r := smokeRunner{c: c, t: target{URL: s.URL}}
+	want := true
+	if _, err := r.step(context.Background(), "preview-demo", 4, smokeStep{Do: "assert_prop", Path: leaf, Absent: &want}, "", false); err != nil {
+		t.Fatal(err)
 	}
 }
