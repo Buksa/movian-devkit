@@ -545,7 +545,9 @@ duplicate unterminated-quote diagnostic; dev.11 prints it once.
   and require the queue to drain. Popup children have no persistent ID
   in the HTTP inspector: ambiguous multiple entries are refused instead
   of blindly dismissed. Use a disposable session without concurrent UI
-  input so unrelated popups cannot replace the observed child.
+  input so unrelated popups cannot replace the observed child. On a known named
+  Go runtime, an observed transition from a different URL can stand in
+  for C's navigation trace; unchanged URL cannot.
 - Reload steps require the same fresh GLW/JS logs as `mdev reload`.
   Every tracked development plugin must have a fresh JS outcome. Without
   that evidence, a known Go target fails with
@@ -555,7 +557,9 @@ duplicate unterminated-quote diagnostic; dev.11 prints it once.
   `reload`, `assert_prop`, `assert_log`, `shot` and `sleep`.
   Other verbs are rejected by name. Missing child checks consult the
   parent first, so `preview-demo` cannot add the missing node it is
-  supposed to check for. Python's collection/reporting and GDB wedge
+  supposed to check for. In `all`, keyboard and clean reload baseline
+  checks precede preview and its log/staging side effects. Python's
+  collection/reporting and GDB wedge
   handling are not ported.
 
 References: pinned [smoke.py](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/mdevlib/smoke.py),
@@ -571,7 +575,10 @@ and [scenario JSON](https://github.com/Buksa/movian/tree/6a1b1f773c3a7f7aa2cc7a5
 | A route is called parked without a fresh attributable popup, or the wrong popup is answered | `TestSmokePopupLifecycle` | Removed baseline/ready checks and changed Cancel to Ok separately: the test detected false attribution or wrong action. |
 | A popup POST is mistaken for release | `TestSmokePopupLifecycle` | Skipped HTTP status and drain checks separately: rejected dispatch or a stuck queue was misreported. |
 | Reload passes without fresh per-plugin evidence, accepts compile/GLW errors, or Go lacks a diagnosis | `TestSmokeReloadEvidence`, `TestSmokeReloadAttachedGoDiagnostic` | Removing each check made the corresponding failure or Go diagnostic assertion fail. |
+| A Go popup route waits for a C-only trace or accepts stale same-page state | `TestSmokePopupLifecycle/{go-transition,go-same-page}` | Removed the owned-Go transition fallback and then its different-prior-URL guard: the former rejected a real transition, the latter falsely accepted stale state. |
 | An absent assertion mutates the inspected tree by requesting a missing leaf | `TestSmokeAbsentPropDoesNotReadMissingLeaf` | Bypassed parent inspection: the fixture observed the unwanted GET. |
+| Keyboard/reload baseline runs after a test changes its prerequisites | `TestSmokeSuiteBaselineBeforePreviews` | Removed baseline ordering; reload was in the wrong position. |
+| A 404 property cannot satisfy a null expectation | `TestSmokeMissingPropMayMatchNull` | Removed the 404-to-null conversion: the assertion timed out. |
 
 M7 still needs a live run of all eight definitions against the same
 core/build used by the Python harness. Pay particular attention to the

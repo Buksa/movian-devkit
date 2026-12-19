@@ -55,3 +55,26 @@ func TestSmokeAbsentPropDoesNotReadMissingLeaf(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSmokeSuiteBaselineBeforePreviews(t *testing.T) {
+	defs := []smokeDef{{Name: "health"}, {Name: "open-home"}, {Name: "preview-demo"}, {Name: "preview-pilot"}, {Name: "reload-clean"}, {Name: "keyboard-mode"}, {Name: "js-reload"}}
+	smokeOrderSuite(defs)
+	want := []string{"health", "open-home", "keyboard-mode", "reload-clean", "preview-demo", "preview-pilot", "js-reload"}
+	for i := range defs {
+		if defs[i].Name != want[i] {
+			t.Fatalf("baseline must precede previews: index %d = %s, want %s", i, defs[i].Name, want[i])
+		}
+	}
+}
+
+func TestSmokeMissingPropMayMatchNull(t *testing.T) {
+	s := httptest.NewServer(http.NotFoundHandler())
+	defer s.Close()
+	c := newClient()
+	defer c.CloseIdleConnections()
+	r := smokeRunner{c: c, t: target{URL: s.URL}}
+	step := smokeStep{Do: "assert_prop", Path: "global/userinterfaces/ui/keyboard", OneOf: []any{float64(0), nil}}
+	if _, err := r.step(context.Background(), "keyboard-mode", 1, step, "", false); err != nil {
+		t.Fatal(err)
+	}
+}

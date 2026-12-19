@@ -19,6 +19,7 @@ func TestSmokeNamedAutoStart(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", root)
 	t.Setenv("MOVIAN_CORE", "")
 	t.Setenv("MOVIAN_SMOKES_PATH", "")
+	t.Setenv("MDEV_TEST_SMOKE_MARK", "1")
 	t.Setenv("MDEV_TEST_PREVIEW", "1") // enumerate loaded -p arguments in fake log
 	self, err := os.Executable()
 	if err != nil {
@@ -44,7 +45,7 @@ func TestSmokeNamedAutoStart(t *testing.T) {
 	write("build.debug/movian", "#!/bin/sh\nMDEV_TEST_ATTACHED=1 exec "+strconv.Quote(self)+" -test.run=^TestDev5NamedFixture$ -- \"$@\"\n", 0700)
 	write("support/devtools/smokes/pass.json", `{"name":"pass","describe":"fixture","needs":{"plugin":"support/devtools/demo","binary":"build.debug/movian"},"steps":[{"do":"assert_prop","path":"global/navigators/current/currentpage/model/type","equals":"home"}]}`, 0600)
 	write("support/devtools/smokes/fail.json", `{"name":"fail","describe":"fixture","needs":{"plugin":null,"binary":"build.debug/movian"},"steps":[{"do":"sleep","seconds":0},{"do":"assert_log","must_match":"must-not-occur"}]}`, 0600)
-	write("support/devtools/smokes/hold.json", `{"name":"hold","describe":"fixture","needs":{"plugin":null,"binary":"build.debug/movian"},"steps":[{"do":"sleep","seconds":4},{"do":"assert_prop","path":"global/navigators/current/currentpage/model/type","equals":"home"}]}`, 0600)
+	write("support/devtools/smokes/hold.json", `{"name":"hold","describe":"fixture","needs":{"plugin":null,"binary":"build.debug/movian"},"steps":[{"do":"action","name":"Back","count":1},{"do":"sleep","seconds":4},{"do":"assert_prop","path":"global/navigators/current/currentpage/model/type","equals":"home"}]}`, 0600)
 	good := func(args ...string) []byte {
 		t.Helper()
 		out, e := execNamedFixture(t, mdev, args...)
@@ -97,14 +98,14 @@ func TestSmokeNamedAutoStart(t *testing.T) {
 	if out, err := execNamedFixture(t, mdev, "smoke", "run", "pass", "--name", "live", "--core", core); err == nil || !strings.Contains(string(out), "lacks smoke plugin") {
 		t.Fatalf("existing wrong plugin set: %v %s", err, out)
 	}
-	good("smoke", "run", "hold", "--name", "live", "--core", core)
+	good("smoke", "run", "hold", "--name", "live", "--core", core, "--allow-ui-actions")
 	if live, err := smokeNamedLive("live"); err != nil || !live || state("live").Witness != witness {
 		t.Fatalf("smoke replaced or stopped preexisting session: %v %v", live, err)
 	}
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := execNamedFixture(t, mdev, "smoke", "run", "hold", "--name", "replacement", "--core", core)
+		_, err := execNamedFixture(t, mdev, "smoke", "run", "hold", "--name", "replacement", "--core", core, "--allow-ui-actions")
 		done <- err
 	}()
 	deadline := time.Now().Add(6 * time.Second)
@@ -113,16 +114,17 @@ func TestSmokeNamedAutoStart(t *testing.T) {
 		if err == nil {
 			s, err := runtimeNamedRead(dir)
 			if err == nil && s.Ready {
-				break
+				log, readErr := os.ReadFile(s.Log)
+				if readErr == nil && strings.Contains(string(log), "smoke fixture action entered") {
+					break
+				}
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("auto-start did not publish readiness")
+			t.Fatal("auto-start smoke did not enter its action step")
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
-	// Wait for the smoke to pin that runtime and enter the sleep step.
-	time.Sleep(300 * time.Millisecond)
 	good("stop", "--name", "replacement")
 	good("run", "--name", "replacement", "--binary", worker)
 	witness = state("replacement").Witness

@@ -274,7 +274,7 @@ func (r smokeRunner) assertionValue(ctx context.Context, s smokeStep) (any, erro
 		}
 	}
 	p, err := r.c.prop(ctx, r.t.URL, s.Path)
-	if errors.Is(err, propertyStatus(http.StatusNotFound)) && s.Absent != nil {
+	if errors.Is(err, propertyStatus(http.StatusNotFound)) {
 		return nil, nil
 	}
 	return smokeValue(s.Path, p), err
@@ -579,6 +579,9 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if len(selected) == 0 {
 		return fail(2, fmt.Errorf("unknown smoke %q", name))
 	}
+	if name == "all" {
+		smokeOrderSuite(selected)
+	}
 	named := selection.session != ""
 	if !named && (launch.binary != "" || launch.target != "" || launch.config != "") {
 		return fail(2, errors.New("launch options require --name"))
@@ -740,6 +743,28 @@ outer:
 		}
 	}
 	return exit, true
+}
+
+// Check keyboard mode before reload can switch it, then check reload
+// before preview creates historical staged views.
+func smokeOrderSuite(defs []smokeDef) {
+	sort.SliceStable(defs, func(i, j int) bool {
+		rank := func(name string) int {
+			switch name {
+			case "health":
+				return 0
+			case "open-home":
+				return 1
+			case "keyboard-mode":
+				return 2
+			case "reload-clean":
+				return 3
+			default:
+				return 4
+			}
+		}
+		return rank(defs[i].Name) < rank(defs[j].Name)
+	})
 }
 
 func smokeDefinitionBase(definition string) string {

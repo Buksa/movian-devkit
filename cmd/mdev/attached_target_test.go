@@ -237,6 +237,9 @@ func TestDev5NamedFixture(t *testing.T) {
 				fmt.Println("plugins [INFO]: Reloaded dev plugin: file://" + plugin)
 			}
 		case "/api/input/action/Back":
+			if os.Getenv("MDEV_TEST_SMOKE_MARK") == "1" {
+				fmt.Println("smoke fixture action entered")
+			}
 		case "/api/screenshot/raw":
 			_ = png.Encode(w, image.NewRGBA(image.Rect(0, 0, 1, 1)))
 		case "/api/prop/global/navigators/current/currentpage/model/loading":
