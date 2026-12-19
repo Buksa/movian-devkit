@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-dev"
+const version = "0.2.0-dev.1"
 
 const usage = `mdev ` + version + `
 Usage:
@@ -31,7 +31,7 @@ Usage:
   mdev x11 key|move|drag|wheel [options]
   mdev --version
 
-Native commands attach to explicitly configured targets. doctor validates
+Runtime controls and protocol writes require named targets. doctor validates
 configuration without connecting; probe checks read-only HTTP properties.
 prop requires a configured property witness unless --allow-unverified is
 explicitly supplied. Use -h for command options.

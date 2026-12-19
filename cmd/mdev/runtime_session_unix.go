@@ -15,16 +15,12 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 )
-
-type runtimePluginFlags []string
-
-func (p *runtimePluginFlags) String() string     { return strings.Join(*p, ",") }
-func (p *runtimePluginFlags) Set(v string) error { *p = append(*p, v); return nil }
 
 type runtimeControl struct {
 	Address string `json:"address"`
@@ -88,13 +84,15 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		}
 		return encode(out, errs, map[string]any{"stopped": true})
 	}
+	ctx, stopSignals := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGHUP)
+	defer stopSignals()
 	binary := f.String("binary", "", "absolute Movian executable")
 	skin := f.String("skin", "", "skin directory")
 	libav := f.Bool("libav-log", false, "pass --libav-log")
 	language := f.String("language", "", "core UI language (English: en)")
 	langDir := f.String("lang-dir", "", "directory containing core .lang files")
 	dev := f.String("dev-flags", "", "comma-separated core development settings")
-	var plugins, specs runtimePluginFlags
+	var plugins, specs protocolList
 	f.Var(&specs, "plugin-setting", "PLUGIN:GROUP:KEY=VALUE (repeatable)")
 	f.Var(&plugins, "plugin", "plugin dev directory (repeatable)")
 	f.Var(&plugins, "p", "plugin dev directory (repeatable)")
@@ -144,6 +142,18 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		return fail(e)
 	}
 	persistent, cache, socket, log := filepath.Join(root, "persistent"), filepath.Join(root, "cache"), filepath.Join(root, "control.json"), filepath.Join(root, "movian.log")
+	published := false
+	defer func() {
+		var cleanup string
+		if published {
+			cleanup = cache // Keep the advertised profile and log for debugging.
+		} else {
+			cleanup = root
+		}
+		if err := os.RemoveAll(cleanup); err != nil {
+			fmt.Fprintln(errs, "mdev: could not clean session:", err)
+		}
+	}()
 	for _, d := range []string{persistent, cache} {
 		if e = os.Mkdir(d, 0700); e != nil {
 			return fail(e)
@@ -197,6 +207,9 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	// Separate group so terminal Ctrl-C reaches this supervisor once, which
 	// then directs shutdown to its own child process.
 	process.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if e = ctx.Err(); e != nil {
+		return fail(e)
+	}
 	if e = process.Start(); e != nil {
 		return fail(e)
 	}
@@ -227,7 +240,8 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		}
 	}()
 	status := encode(out, errs, map[string]any{"started": true, "ready_verified": false, "log": log, "socket": socket, "profile": persistent})
-	if status == 0 {
+	published = status == 0
+	if published {
 		select {
 		case e = <-wait:
 			if e != nil {

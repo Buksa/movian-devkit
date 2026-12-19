@@ -1,15 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -70,13 +66,9 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		if *logPath == "" || f.NArg() != 0 {
 			return fail(errors.New("log requires --log-file PATH"))
 		}
-		blob, e := runtimeReadLog(*logPath)
+		lines, e := runtimeLogLines(*logPath)
 		if e != nil {
 			return fail(e)
-		}
-		lines := strings.Split(strings.TrimRight(string(blob), "\r\n"), "\n")
-		if len(blob) == 0 {
-			lines = nil
 		}
 		if *errorsOnly {
 			matches := []string{}
@@ -205,37 +197,20 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		if f.NArg() != 0 || *output == "" {
 			return fail(errors.New("shot requires --out PATH"))
 		}
-		blob, e := runtimeRequest(ctx, c, t.URL, http.MethodGet, "/api/screenshot/raw", 16<<20, false)
+		blob, fmtName, _, e := runtimeCapture(ctx, c, t.URL)
 		if e != nil {
 			return fail(e)
-		}
-		im, fmtName, e := image.DecodeConfig(bytes.NewReader(blob))
-		if e != nil || im.Width <= 0 || im.Height <= 0 || im.Width > 8192 || im.Height > 8192 || im.Width*im.Height > 33000000 {
-			return fail(errors.New("invalid screenshot header or dimensions"))
-		}
-		if _, _, e = image.Decode(bytes.NewReader(blob)); e != nil {
-			return fail(fmt.Errorf("invalid screenshot: %w", e))
 		}
 		hash := fmt.Sprintf("%x", sha256.Sum256(blob))
-		if *changed {
-			if previous, e := runtimeReadBounded(*output, 16<<20); e == nil && bytes.Equal(previous, blob) {
-				if rc := encode(out, errs, map[string]any{"path": *output, "sha256": hash, "unchanged": true}); rc != 0 {
-					return rc
-				}
-				return 3
+		unchanged, e := runtimeWriteCapture(*output, blob, *changed)
+		if e != nil {
+			return fail(e)
+		}
+		if unchanged {
+			if rc := encode(out, errs, map[string]any{"path": *output, "sha256": hash, "unchanged": true}); rc != 0 {
+				return rc
 			}
-		}
-		dest, e := os.OpenFile(*output, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if e != nil {
-			return fail(e)
-		}
-		_, e = dest.Write(blob)
-		closeErr := dest.Close()
-		if e != nil {
-			return fail(e)
-		}
-		if closeErr != nil {
-			return fail(closeErr)
+			return 3
 		}
 		return encode(out, errs, map[string]any{"path": *output, "sha256": hash, "bytes": len(blob), "format": fmtName, "unchanged": false})
 	case "props":
@@ -307,7 +282,6 @@ func runtimeReadBounded(path string, limit int64) ([]byte, error) {
 	}
 	return b, e
 }
-func runtimeReadLog(path string) ([]byte, error) { return runtimeReadBounded(path, 8<<20) }
 func runtimeCollect(ctx context.Context, c client, base, path string, depth int, budget *int) map[string]any {
 	result := map[string]any{"path": path}
 	if *budget <= 0 {

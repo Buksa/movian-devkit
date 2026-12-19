@@ -8,7 +8,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -230,16 +229,6 @@ func (r smokeRunner) request(ctx context.Context, method, path string, expected,
 	}
 	return b, err
 }
-func smokeWait(ctx context.Context, interval time.Duration) error {
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
 func smokeValue(p property) any {
 	if p.isDirectory() {
 		return float64(len(p.Children))
@@ -253,15 +242,8 @@ func smokeValue(p property) any {
 	return p.Value
 }
 func (r smokeRunner) shot(ctx context.Context, dest string) (string, error) {
-	b, e := r.request(ctx, http.MethodGet, "/api/screenshot/raw", 200, 24<<20)
+	b, _, _, e := runtimeCapture(ctx, r.c, r.t.URL)
 	if e != nil {
-		return "", e
-	}
-	c, e := png.DecodeConfig(bytes.NewReader(b))
-	if e != nil || c.Width < 1 || c.Height < 1 || c.Width > 8192 || c.Height > 8192 || int64(c.Width)*int64(c.Height) > 16000000 {
-		return "", errors.New("invalid PNG or excessive screenshot dimensions")
-	}
-	if _, e = png.Decode(bytes.NewReader(b)); e != nil {
 		return "", e
 	}
 	if dest != "" {
@@ -316,7 +298,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 	case "shot":
 		return r.shot(ctx, filepath.Join(r.outDir, fmt.Sprintf("%s-%03d-%s.png", name, number, s.Tag)))
 	case "sleep":
-		return "", smokeWait(ctx, time.Duration(*s.Seconds*float64(time.Second)))
+		return "", runtimeSleep(ctx, time.Duration(*s.Seconds*float64(time.Second)))
 	case "open":
 		const base = "global/navigators/current/currentpage/"
 		prior, e := os.Stat(r.logPath)
@@ -335,11 +317,11 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 			if trace.MatchString(delta) {
 				break
 			}
-			if e := smokeWait(ctx, 100*time.Millisecond); e != nil {
+			if e := runtimeSleep(ctx, 100*time.Millisecond); e != nil {
 				return "", fmt.Errorf("fresh navigation trace not observed: %w", e)
 			}
 		}
-		if e := smokeWait(ctx, 300*time.Millisecond); e != nil {
+		if e := runtimeSleep(ctx, 300*time.Millisecond); e != nil {
 			return "", e
 		}
 		for {
@@ -357,7 +339,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 					}
 				}
 			}
-			if e := smokeWait(ctx, 100*time.Millisecond); e != nil {
+			if e := runtimeSleep(ctx, 100*time.Millisecond); e != nil {
 				return "", fmt.Errorf("page readiness not verified: %w", e)
 			}
 		}
@@ -424,7 +406,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 					return "property assertion matched", nil
 				}
 			}
-			if e := smokeWait(wait, 100*time.Millisecond); e != nil {
+			if e := runtimeSleep(wait, 100*time.Millisecond); e != nil {
 				return "", fmt.Errorf("property %q did not satisfy assertion: %w", s.Path, e)
 			}
 		}
@@ -590,7 +572,7 @@ outer:
 			detail, e := r.step(ctx, d.Name, i+1, s, delta, hasLog)
 			if e == nil && before != nil {
 				if s.Do == "reload" {
-					e = smokeWait(ctx, 700*time.Millisecond)
+					e = runtimeSleep(ctx, 700*time.Millisecond)
 				}
 				if e == nil {
 					delta, e = smokeLogDelta(*logPath, before)

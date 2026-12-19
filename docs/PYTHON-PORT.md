@@ -57,3 +57,23 @@ the Go CLI.
 - X11 key, move, drag and wheel requests were exercised with the actual
   xdotool backend on an isolated Xvfb display with a test window. This
   confirms input delivery to X11, not application handling.
+
+## Review fixes (0.2.0-dev.1)
+
+- Removed the duplicate `agent open`, `agent action`, and `agent prop`
+  commands, without aliases. Migrate scripts to `mdev open`, `mdev key`,
+  and `mdev prop`. The single navigation command accepts Movian's HTTP
+  302 without following it and verifies the page transition.
+- `agent prop-debug`, `agent snapshot --gc`, `diag --gc`, and
+  `stpp --set` require `--config FILE --target NAME` and a matching property
+  witness before sending a mutation. Raw address flags only work for
+  commands without those explicit writes. A witness is not authentication.
+- `shot --if-changed` replaces a changed image via a temporary file,
+  returns 3 for an identical file, and refuses a symlink destination.
+  Without the flag, an existing output is not overwritten. The same raw
+  decoders and size limits apply to snapshots, smoke, and standalone shots.
+- `log` reads at most the last 8 MiB. Preview reads newly appended
+  diagnostics only and reports rotation or truncation instead of using a
+  different log. Unix foreground sessions handle SIGINT/SIGTERM/SIGHUP
+  and clean their cache after exit; their reported profile and log remain.
+  A session that fails before reporting its paths is cleaned up entirely.

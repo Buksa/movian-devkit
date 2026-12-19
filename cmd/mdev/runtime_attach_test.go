@@ -17,7 +17,11 @@ import (
 func TestRuntimeAttachOperations(t *testing.T) {
 	var navigated atomic.Bool
 	var forbidden atomic.Bool
-	var pic bytes.Buffer
+	var pic, secondPic bytes.Buffer
+	var changed atomic.Bool
+	if err := png.Encode(&secondPic, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
 	if err := png.Encode(&pic, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +54,11 @@ func TestRuntimeAttachOperations(t *testing.T) {
 			}
 			w.WriteHeader(204)
 		case "/api/screenshot/raw":
-			w.Write(pic.Bytes())
+			if changed.Load() {
+				w.Write(secondPic.Bytes())
+			} else {
+				w.Write(pic.Bytes())
+			}
 		case "/forbidden", "/api/screenshot":
 			forbidden.Store(true)
 			w.WriteHeader(500)
@@ -81,7 +89,32 @@ func TestRuntimeAttachOperations(t *testing.T) {
 	if err != nil || !bytes.Equal(actual, pic.Bytes()) {
 		t.Fatal("invalid saved frame", err)
 	}
+	changed.Store(true)
+	invoke(1, "shot", "--out", dest)
+	actual, err = os.ReadFile(dest)
+	if err != nil || !bytes.Equal(actual, pic.Bytes()) {
+		t.Fatal("unflagged shot replaced original", err)
+	}
+	invoke(0, "shot", "--if-changed", "--out", dest)
+	actual, err = os.ReadFile(dest)
+	if err != nil || !bytes.Equal(actual, secondPic.Bytes()) {
+		t.Fatal("changed shot was not replaced", err)
+	}
+	invoke(3, "shot", "--if-changed", "--out", dest)
+
 	if forbidden.Load() {
 		t.Fatal("unexpected redirect or upload endpoint")
+	}
+}
+
+func TestRuntimeLargeLogTail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "movian.log")
+	data := strings.Repeat("ignored", 1500000) + "\nlast-one\nlast-two\n"
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := cli(t, 0, "log", "--log-file", path, "--tail", "2")
+	if !strings.Contains(out, `"lines":["last-one","last-two"]`) {
+		t.Fatal(out)
 	}
 }

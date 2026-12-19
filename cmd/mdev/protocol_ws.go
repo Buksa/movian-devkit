@@ -127,7 +127,9 @@ func protocolSTPP(ctx context.Context, args []string, out, errOut io.Writer) int
 	f.SetOutput(errOut)
 	host := f.String("host", "127.0.0.1", "literal loopback IP")
 	port := f.String("port", "", "port")
-	base := f.String("base-url", "", "HTTP loopback origin (watch compatibility)")
+	base := f.String("base-url", "", "HTTP loopback origin (read-only compatibility)")
+	config := f.String("config", "", "target registry; required for --set")
+	targetName := f.String("target", "", "named target; required for --set")
 	duration := f.Float64("timeout", 5, "connection timeout in seconds")
 	seconds := f.Float64("seconds", 0, "stream for this many seconds")
 	hello := f.Bool("binary-hello", false, "send STPP v3 hello")
@@ -142,17 +144,29 @@ func protocolSTPP(ctx context.Context, args []string, out, errOut io.Writer) int
 		}
 		return 2
 	}
-	if *base != "" {
-		t := target{Runtime: "movian-go", URL: *base}
-		if e := t.validate(); e != nil {
+	var configured target
+	if *base != "" || *config != "" || *targetName != "" || len(sets) > 0 {
+		var rawAddress bool
+		f.Visit(func(flag *flag.Flag) {
+			if flag.Name == "host" || flag.Name == "port" {
+				rawAddress = true
+			}
+		})
+		if rawAddress && (*config != "" || *targetName != "" || *base != "" || len(sets) > 0) {
+			return fail(2, "choose either a named target or a raw read-only address")
+		}
+		var e error
+		configured, e = protocolSelectTarget(*config, *targetName, *base, len(sets) > 0)
+		if e != nil {
 			return fail(2, e)
 		}
-		u, _ := url.Parse(t.URL)
+		u, _ := url.Parse(configured.URL)
 		if u.Scheme != "http" {
 			return fail(2, "STPP requires http origin")
 		}
 		*host, *port = u.Hostname(), u.Port()
 	}
+
 	if *watch {
 		if *port == "" {
 			*port = "42000"
@@ -199,6 +213,13 @@ func protocolSTPP(ctx context.Context, args []string, out, errOut io.Writer) int
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, protocolDuration(*duration))
 	defer cancel()
+	if len(sets) > 0 {
+		c := newClient()
+		defer c.CloseIdleConnections()
+		if _, e := c.probe(ctx, *targetName, configured); e != nil {
+			return fail(1, e)
+		}
+	}
 	w, e := protocolConnect(ctx, *host, *port)
 	if e != nil {
 		return fail(1, e)

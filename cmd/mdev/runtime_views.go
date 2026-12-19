@@ -137,9 +137,12 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		return fail(e)
 	}
 	route := "viewpreview:show:" + base64.StdEncoding.EncodeToString(b)
-	before, e := runtimeReadLog(*log)
+	before, e := os.Stat(*log)
 	if e != nil {
 		return fail(e)
+	}
+	if !before.Mode().IsRegular() {
+		return fail(errors.New("preview log must be a regular file"))
 	}
 	if e = action("ReloadUI"); e != nil {
 		return fail(e)
@@ -154,15 +157,12 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 	if e = runtimeSleep(ctx, 1500*time.Millisecond); e != nil {
 		return fail(e)
 	}
-	after, e := runtimeReadLog(*log)
+	delta, e := smokeLogDelta(*log, before)
 	if e != nil {
 		return fail(e)
 	}
-	if !strings.HasPrefix(string(after), string(before)) {
-		return fail(errors.New("preview log changed or rotated; cannot verify diagnostics"))
-	}
 	confirmed := false
-	for _, line := range strings.Split(string(after[len(before):]), "\n") {
+	for _, line := range strings.Split(delta, "\n") {
 		if strings.Contains(line, "showing "+viewPath+" ") {
 			confirmed = true
 		}

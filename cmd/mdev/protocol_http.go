@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -38,7 +37,7 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 	rest := args[1:]
 	if scope == "agent" {
 		if len(rest) == 0 || rest[0] == "--help" || rest[0] == "-h" {
-			fmt.Fprintln(stdout, "mdev agent {snapshot|watch|open|action|prop|prop-debug} [options]")
+			fmt.Fprintln(stdout, "mdev agent {snapshot|watch|prop-debug} [options]")
 			return 0, true
 		}
 		verb, rest = rest[0], rest[1:]
@@ -46,17 +45,19 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 	if verb == "watch" {
 		return protocolSTPP(ctx, append([]string{"--watch"}, rest...), stdout, stderr), true
 	}
+	if verb != "snapshot" && verb != "prop-debug" {
+		return fail(2, "unknown agent command "+verb+"; use top-level open, key or prop")
+	}
 	f := flag.NewFlagSet(scope+" "+verb, flag.ContinueOnError)
 	f.SetOutput(stderr)
-	base := f.String("base-url", "http://127.0.0.1:42000", "literal loopback HTTP(S) origin")
+	base := f.String("base-url", "", "literal loopback HTTP(S) origin; read-only options only")
+	config := f.String("config", "", "target registry; required for mutations")
+	targetName := f.String("target", "", "named target; required for mutations")
 	timeout := f.Float64("timeout", 5, "total HTTP deadline in seconds")
 	output := f.String("output", "", "write private JSON to a new file")
-	shot := f.String("screenshot", "", "save a new local PNG via raw endpoint")
+	shot := f.String("screenshot", "", "save a new local image via raw endpoint")
 	log := f.String("log", "", "read the tail of this local log")
 	tail := f.Int("log-tail", 120, "lines to keep")
-	expect := f.String("expect-url", "", "wait for this page URL")
-	wait := f.Float64("wait", 15, "maximum page wait in seconds")
-	settle := f.Float64("settle", .5, "action settle interval in seconds")
 	nodeLimit := f.Int("node-limit", 20, "maximum page nodes")
 	popupLimit := f.Int("popup-limit", 4, "maximum popups")
 	full := f.Bool("full", false, "HTTP surface and STPP handshake")
@@ -72,17 +73,27 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 		}
 		return 2, true
 	}
-	if !(*timeout > 0 && *timeout <= 30 && *wait >= 0 && *wait <= 30 && *settle >= 0 && *settle <= 30 && *tail >= 0 && *tail <= 5000 && *nodeLimit >= 0 && *nodeLimit <= 100 && *popupLimit >= 0 && *popupLimit <= 100 && len(props) <= 64) {
+	if !(*timeout > 0 && *timeout <= 30 && *tail >= 0 && *tail <= 5000 && *nodeLimit >= 0 && *nodeLimit <= 100 && *popupLimit >= 0 && *popupLimit <= 100 && len(props) <= 64) {
 		return fail(2, "option out of range")
 	}
-	t := target{Runtime: "movian-go", URL: *base}
-	if e := t.validate(); e != nil {
+	mutates := *gc || verb == "prop-debug"
+	t, e := protocolSelectTarget(*config, *targetName, *base, mutates)
+	if e != nil {
 		return fail(2, e)
+	}
+	if verb == "prop-debug" && (f.NArg() != 2 || !validPropPath(f.Arg(0)) ||
+		(f.Arg(1) != "on" && f.Arg(1) != "off") || *gc) {
+		return fail(2, "expected global property path and on/off (without --gc)")
 	}
 	ctx, cancel := context.WithTimeout(ctx, protocolDuration(*timeout))
 	defer cancel()
 	c := newClient()
 	defer c.CloseIdleConnections()
+	if mutates {
+		if _, e := c.probe(ctx, *targetName, t); e != nil {
+			return fail(1, e)
+		}
+	}
 	read := func(method, path, body string, max int) ([]byte, error) {
 		return protocolHTTP(ctx, c, method, t.URL+path, body, max)
 	}
@@ -98,71 +109,18 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 	}
 	var result any
 	switch verb {
-	case "prop":
-		if f.NArg() != 1 || !validPropPath(f.Arg(0)) {
-			return fail(2, "expected a global property path")
+	case "prop-debug":
+		path := f.Arg(0)
+		mode := f.Arg(1)
+		form := url.Values{"debug": {mode}}
+		if _, e := read("POST", "/api/prop/"+path, form.Encode(), 128<<10); e != nil {
+			return fail(1, e)
 		}
-		p, e := prop(f.Arg(0))
+		p, e := prop(path)
 		if e != nil {
 			return fail(1, e)
 		}
-		result = p
-	case "open", "action", "prop-debug":
-		want := 1
-		if verb == "prop-debug" {
-			want = 2
-		}
-		if f.NArg() != want {
-			return fail(2, "invalid arguments")
-		}
-		if _, e := c.probe(ctx, "agent", t); e != nil {
-			return fail(1, e)
-		}
-		before := state()
-		method, path, body := "GET", "", ""
-		switch verb {
-		case "open":
-			path = "/api/open?" + url.Values{"url": {f.Arg(0)}}.Encode()
-		case "action":
-			if !propSegment.MatchString(f.Arg(0)) {
-				return fail(2, "invalid action")
-			}
-			path = "/api/input/action/" + url.PathEscape(f.Arg(0))
-		case "prop-debug":
-			if !validPropPath(f.Arg(0)) || (f.Arg(1) != "on" && f.Arg(1) != "off") {
-				return fail(2, "expected global property path and on/off")
-			}
-			method = "POST"
-			path = "/api/prop/" + f.Arg(0)
-			body = url.Values{"debug": {f.Arg(1)}}.Encode()
-		}
-		if _, e := read(method, path, body, 128<<10); e != nil {
-			return fail(1, e)
-		}
-		if verb == "prop-debug" {
-			p, e := prop(f.Arg(0))
-			if e != nil {
-				return fail(1, e)
-			}
-			result = map[string]any{"mutation": "PROP_DEBUG_THIS", "path": f.Arg(0), "mode": f.Arg(1), "prop": p}
-			break
-		}
-		if verb == "action" {
-			if !protocolSleep(ctx, protocolDuration(*settle)) {
-				return fail(1, ctx.Err())
-			}
-		}
-		after := state()
-		end := time.Now().Add(protocolDuration(*wait))
-		if verb == "open" {
-			for after[protocolPagePaths[3]] == "1" || (*expect != "" && after[protocolPagePaths[1]] != *expect) {
-				if time.Now().After(end) || !protocolSleep(ctx, 200*time.Millisecond) {
-					return fail(1, "expected page state not observed")
-				}
-				after = state()
-			}
-		}
-		result = map[string]any{"before": before, "after": after}
+		result = map[string]any{"mutation": "PROP_DEBUG_THIS", "path": path, "mode": mode, "prop": p}
 	case "snapshot":
 		if f.NArg() != 0 {
 			return fail(2, "unexpected positional arguments")
@@ -209,7 +167,7 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 			}
 		}
 		if *gc {
-			if _, e := c.probe(ctx, "agent", t); e != nil {
+			if _, e := c.probe(ctx, *targetName, t); e != nil {
 				return fail(1, e)
 			}
 			if _, e := read("GET", "/api/ecmascript/gc", "", 128<<10); e != nil {
@@ -249,21 +207,14 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 			m["log"] = b
 		}
 		if *shot != "" {
-			b, e := read("GET", "/api/screenshot/raw", "", 16<<20)
+			b, format, config, e := runtimeCapture(ctx, c, t.URL)
 			if e != nil {
 				return fail(1, e)
 			}
-			config, e := png.DecodeConfig(bytes.NewReader(b))
-			if e != nil || config.Width < 1 || config.Height < 1 || int64(config.Width)*int64(config.Height) > 16000000 {
-				return fail(1, "invalid or oversized raw PNG")
-			}
-			if _, e = png.Decode(bytes.NewReader(b)); e != nil {
+			if _, e = runtimeWriteCapture(*shot, b, false); e != nil {
 				return fail(1, e)
 			}
-			if e = protocolWrite(*shot, b); e != nil {
-				return fail(1, e)
-			}
-			m["screenshot"] = map[string]any{"output": *shot, "width": config.Width, "height": config.Height}
+			m["screenshot"] = map[string]any{"output": *shot, "format": format, "width": config.Width, "height": config.Height}
 		}
 	default:
 		return fail(2, "unknown agent command "+verb)
@@ -286,16 +237,34 @@ var protocolVersion = regexp.MustCompile(`(?i)<strong>movian</strong>\s+Version\
 var protocolSecret = regexp.MustCompile(`(?i)(https?://[^\s"'<>]+|(?:cookie|authorization|password|token)\s*[:=].*)`)
 
 func protocolDuration(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
-func protocolSleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
+
+// State-changing protocol operations must use a target selected through the
+// same registry and witness policy as the runtime commands.
+func protocolSelectTarget(config, name, base string, mutates bool) (target, error) {
+	if config != "" || name != "" {
+		if config == "" || name == "" || base != "" {
+			return target{}, fmt.Errorf("use --config and --target together, without a raw address")
+		}
+		t, err := loadTarget(config, name)
+		if err != nil {
+			return target{}, err
+		}
+		if t.URL == "" || (mutates && !t.hasWitness()) {
+			return target{}, fmt.Errorf("selected target must have a URL and a witness for mutations")
+		}
+		return t, nil
 	}
+	if mutates {
+		return target{}, fmt.Errorf("state changes require --config and --target with a witness")
+	}
+	if base == "" {
+		base = "http://127.0.0.1:42000"
+	}
+	t := target{Runtime: "movian-go", URL: base}
+	err := t.validate()
+	return t, err
 }
+
 func protocolHTTP(ctx context.Context, c client, method, uri, body string, max int) ([]byte, error) {
 	req, e := http.NewRequestWithContext(ctx, method, uri, strings.NewReader(body))
 	if e != nil {
@@ -334,28 +303,10 @@ func protocolWrite(path string, b []byte) error {
 	return e
 }
 func protocolReadLog(path string, tail int) ([]string, error) {
-	f, e := os.Open(path)
-	if e != nil {
-		return nil, e
+	lines, err := runtimeLogLines(path)
+	if err != nil {
+		return nil, err
 	}
-	defer f.Close()
-	st, e := f.Stat()
-	if e != nil {
-		return nil, e
-	}
-	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("log must be a regular file")
-	}
-	if st.Size() > 1<<20 {
-		if _, e = f.Seek(-(1 << 20), io.SeekEnd); e != nil {
-			return nil, e
-		}
-	}
-	b, e := io.ReadAll(io.LimitReader(f, 1<<20))
-	if e != nil {
-		return nil, e
-	}
-	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 	if len(lines) > tail {
 		lines = lines[len(lines)-tail:]
 	}
