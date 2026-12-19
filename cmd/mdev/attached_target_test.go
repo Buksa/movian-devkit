@@ -88,6 +88,14 @@ func TestDev5NamedAttachedCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	good("smoke", "run", "test", "--dir", d, "--name", "devtest")
+	b = `{"name":"reload-js","describe":"fixture","needs":{"plugin":null,"binary":"movian"},"steps":[{"do":"reload","js":true}]}`
+	if err := os.WriteFile(filepath.Join(d, "reload-js.json"), []byte(b), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out = good("smoke", "run", "reload-js", "--dir", d, "--name", "devtest", "--allow-ui-actions", "--json")
+	if !strings.Contains(string(out), state.PreviewHelper+": reloaded") || !strings.Contains(string(out), d+": reloaded") {
+		t.Fatalf("missing verified smoke reload outcomes: %s", out)
+	}
 	bad(t, "mutually exclusive", "key", "--name", "devtest", "--config=", "Back")
 	bad(t, "mutually exclusive", "agent", "watch", "--name", "devtest", "--port", "42000", "global/app")
 

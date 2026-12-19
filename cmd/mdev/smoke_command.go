@@ -209,6 +209,7 @@ type smokeRunner struct {
 	logPath, outDir string
 	selection       attachOptions
 	definition      string
+	reloadPlugins   []string
 }
 
 func (r smokeRunner) request(ctx context.Context, method, path string, expected, max int) ([]byte, error) {
@@ -387,11 +388,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		}
 		return "action enqueued", nil
 	case "reload":
-		if _, e := r.request(ctx, http.MethodPost, "/api/input/action/ReloadUI", 200, 0); e != nil {
-			return "", e
-		}
-		// The input endpoint confirms queueing only, not GLW success.
-		return "ReloadUI enqueued; follow with an assertion", nil
+		return r.reload(ctx, *s.JS)
 	case "assert_log":
 		if !hasLog {
 			return "", errors.New("log assertion needs a previous step and --log-file")
@@ -552,6 +549,13 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if launch.binary != "" && launch.target != "" {
 		return fail(2, errors.New("--binary and --launch-target are mutually exclusive"))
 	}
+	var t attachedTarget
+	if !named {
+		t, e = selection.resolve(ctx)
+		if e != nil {
+			return fail(2, e)
+		}
+	}
 	hasLog := *logPath != "" || named
 	needsOutput := false
 	for _, d := range selected {
@@ -570,14 +574,15 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 				}
 				fallthrough
 			case "action", "reload":
-				if s.JS != nil && *s.JS && !named {
+				jsReload := s.Do == "reload" && *s.JS
+				if jsReload && !named && t.Runtime != "movian-go" {
 					return fail(2, errors.New("JS reload requires an owned development plugin session"))
 				}
 				if !*allow {
 					return fail(2, errors.New("UI actions require --allow-ui-actions"))
 				}
-				if s.Do == "reload" && !hasLog {
-					return fail(2, errors.New("GLW reload verification requires --log-file"))
+				if s.Do == "reload" && !hasLog && !(jsReload && t.Runtime == "movian-go") {
+					return fail(2, errors.New("reload verification requires --log-file"))
 				}
 			case "assert_log":
 				if !hasLog {
@@ -591,7 +596,6 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			}
 		}
 	}
-	var t attachedTarget
 	if named {
 		plugins, err := smokeRequiredPlugins(selected)
 		if err != nil {
@@ -626,11 +630,6 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			}
 			fmt.Fprintln(stderr, "mdev smoke: screenshots:", *outDir)
 		}
-	} else {
-		t, e = selection.resolve(ctx)
-		if e != nil {
-			return fail(2, e)
-		}
 	}
 	if t.URL == "" || !t.hasWitness() {
 		return fail(2, errors.New("run requires a loopback target with configured witnesses"))
@@ -643,7 +642,13 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if e != nil {
 		return fail(2, e)
 	}
-	r := smokeRunner{c: c, t: t.target, logPath: *logPath, outDir: *outDir, selection: selection}
+	reloadPlugins := append([]string(nil), t.Plugins...)
+	if t.PreviewHelper != "" {
+		// Unlike the normal watch/reload command, smoke explicitly
+		// exercises the helper itself (see the js-reload scenario).
+		reloadPlugins = append(reloadPlugins, t.PreviewHelper)
+	}
+	r := smokeRunner{c: c, t: t.target, logPath: *logPath, outDir: *outDir, selection: selection, reloadPlugins: reloadPlugins}
 	results := []smokeResult{}
 	exit := 0
 outer:
@@ -664,16 +669,8 @@ outer:
 			}
 			detail, e := r.step(ctx, d.Name, i+1, s, delta, hasLog)
 			if e == nil && before != nil {
-				if s.Do == "reload" {
-					e = runtimeSleep(ctx, 700*time.Millisecond)
-				}
-				if e == nil {
-					delta, e = smokeLogDelta(*logPath, before)
-					hasLog = e == nil
-				}
-				if e == nil && s.Do == "reload" && regexp.MustCompile(`(?m)GLW\s+\[ERROR\]`).MatchString(delta) {
-					e = errors.New("GLW errors after ReloadUI")
-				}
+				delta, e = smokeLogDelta(*logPath, before)
+				hasLog = e == nil
 			}
 			if e != nil {
 				detail = e.Error()
