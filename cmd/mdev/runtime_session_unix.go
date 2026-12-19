@@ -157,7 +157,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || namedOwner)) {
 		return 2
 	}
-	resolved, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
+	resolved, standaloneGo, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
 	if e != nil {
 		return fail(e)
 	}
@@ -168,7 +168,14 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		// the startup receipt or a startup error.
 		warnings = nil
 	}
-	workdir, e := runtimeWorkDir(*binary, *core, warnings)
+	workdirCore := *core
+	if standaloneGo {
+		if workdirCore != "" && workdirCore != "none" {
+			return fail(errors.New("a configured movian-go binary does not use a C checkout; omit --core or use --core none"))
+		}
+		workdirCore = "none"
+	}
+	workdir, e := runtimeWorkDir(*binary, workdirCore, warnings)
 	if e != nil {
 		return fail(e)
 	}
@@ -309,6 +316,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		return fail(e)
 	}
 	defer logFile.Close()
+	// Both the C launcher and Movian Go 8.4.6 parse these options.
 	argv := []string{"-d", "--disable-upgrades", "--persistent", persistent, "--cache", cache}
 	for _, plugin := range plugins {
 		argv = append(argv, "-p", plugin)

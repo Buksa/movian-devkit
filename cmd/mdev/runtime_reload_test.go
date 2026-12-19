@@ -17,7 +17,7 @@ import (
 
 func TestReloadWatchVerifiesFreshLog(t *testing.T) {
 	binary := buildTestMdev(t)
-	for _, mode := range []string{"success", "failure", "watch-ui", "watch-js"} {
+	for _, mode := range []string{"success", "failure"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			one, two, three := filepath.Join(root, "one"), filepath.Join(root, "two"), filepath.Join(root, "three")
@@ -25,7 +25,6 @@ func TestReloadWatchVerifiesFreshLog(t *testing.T) {
 			if err := os.WriteFile(logPath, []byte("Reloaded dev plugin "+three+"\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			probeReady := make(chan struct{}, 1)
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/input/action/ReloadData", "/api/input/action/ReloadUI":
@@ -35,10 +34,7 @@ func TestReloadWatchVerifiesFreshLog(t *testing.T) {
 						w.WriteHeader(500)
 						return
 					}
-					switch mode {
-					case "watch-ui":
-						fmt.Fprintf(f, "GLW [ERROR]: Error changed.view:2: bad token\n")
-					default:
+					{
 						fmt.Fprintf(f, "Reloaded dev plugin file://%s\nReloaded dev plugin: %s\n", filepath.ToSlash(one), two)
 						if mode == "success" {
 							fmt.Fprintf(f, "Reloaded dev plugin %s\n", three)
@@ -52,24 +48,13 @@ func TestReloadWatchVerifiesFreshLog(t *testing.T) {
 					fixtureValue(w, "systemname", "reload-fixture")
 				default:
 					fixture(w, r)
-					if r.URL.Path == navTypePath {
-						select {
-						case probeReady <- struct{}{}:
-						default:
-						}
-					}
+
 				}
 			}))
 			defer s.Close()
 			cfg := configFile(t, target{Runtime: "movian6", URL: s.URL, ExpectedSystemName: "reload-fixture"})
 			args := []string{"reload", "--config", cfg, "--target", "tv", "--log-file", logPath, "--settle", "50ms"}
-			if mode != "watch-ui" {
-				args = append(args, "--js", "--plugin", one, "--plugin", two, "--plugin", three)
-			}
-			if strings.HasPrefix(mode, "watch-") {
-				args[0] = "watch"
-				args = append(args, "--dir", root)
-			}
+			args = append(args, "--js", "--plugin", one, "--plugin", two, "--plugin", three)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, binary, args...)
@@ -77,23 +62,6 @@ func TestReloadWatchVerifiesFreshLog(t *testing.T) {
 			cmd.Stdout, cmd.Stderr = &out, &errs
 			if err := cmd.Start(); err != nil {
 				t.Fatal(err)
-			}
-			if strings.HasPrefix(mode, "watch-") {
-				name := "changed.view"
-				if mode == "watch-js" {
-					name = "changed.js"
-				}
-				select {
-				case <-probeReady:
-					if err := os.WriteFile(filepath.Join(root, name), []byte("new"), 0600); err != nil {
-						cancel()
-						_ = cmd.Wait()
-						t.Fatal(err)
-					}
-				case <-ctx.Done():
-					_ = cmd.Wait()
-					t.Fatal("watch did not start")
-				}
 			}
 			err := cmd.Wait()
 			if mode == "success" {
@@ -106,15 +74,162 @@ func TestReloadWatchVerifiesFreshLog(t *testing.T) {
 			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 				t.Fatalf("%v %s %s", err, &out, &errs)
 			}
-			want := []string{`"status":"reloaded"`, `"status":"failed"`, "SyntaxError: broken", `"status":"timeout"`}
-			if mode == "watch-ui" {
-				want = []string{"bad token", `"ok":false`}
-			}
+			want := []string{`"status":"reloaded"`, `"status":"failed"`, "SyntaxError: broken", `"status":"timeout"`, "plugin not loaded at start? check the log"}
 			for _, marker := range want {
 				if !strings.Contains(out.String(), marker) {
 					t.Fatalf("missing %q in %s [%s]", marker, &out, &errs)
 				}
 			}
 		})
+	}
+}
+
+type reloadTestOutput chan string
+
+func (o reloadTestOutput) Write(p []byte) (int, error) {
+	o <- string(p)
+	return len(p), nil
+}
+
+func TestReloadExplicitWithoutLog(t *testing.T) {
+	binary := buildTestMdev(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/input/action/ReloadData" {
+			w.WriteHeader(204)
+			return
+		}
+		fixture(w, r)
+	}))
+	defer srv.Close()
+	cfg := configFile(t, target{Runtime: "movian-go", URL: srv.URL, ExpectedProperties: map[string]string{"global/navigators/current/currentpage/model/type": "home"}})
+	out, err := exec.Command(binary, "reload", "--config", cfg, "--target", "tv", "--js").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), `"verified":false`) || !strings.Contains(string(out), "ReloadData") {
+		t.Fatalf("%v %s", err, out)
+	}
+}
+
+func TestWatchReloadContinuesAndUsesLastResult(t *testing.T) {
+	for _, mode := range []string{"recovery", "last-failure", "no-log"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			log := filepath.Join(root, "runtime.log")
+			if err := os.WriteFile(log, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			ready := make(chan struct{}, 1)
+			calls := 0
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost && r.URL.Path == "/api/input/action/ReloadData" {
+					calls++
+					f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0600)
+					if err != nil {
+						t.Error(err)
+						w.WriteHeader(500)
+						return
+					}
+					if (mode == "recovery" && calls == 1) || (mode == "last-failure" && calls == 2) {
+						fmt.Fprintf(f, "Unable to compile %s -- fixture error\n", filepath.Join(root, "entry.js"))
+					} else {
+						fmt.Fprintf(f, "Reloaded dev plugin %s\n", root)
+					}
+					f.Close()
+					w.WriteHeader(204)
+					return
+				}
+				fixture(w, r)
+				if r.URL.Path == navTypePath {
+					select {
+					case ready <- struct{}{}:
+					default:
+					}
+				}
+			}))
+			defer s.Close()
+			cfg := configFile(t, target{Runtime: "movian6", URL: s.URL, ExpectedProperties: map[string]string{"global/navigators/current/currentpage/model/type": "home"}})
+			args := []string{"watch", "--js", "--dir", root, "--config", cfg, "--target", "tv", "--settle", "50ms"}
+			if mode != "no-log" {
+				args = append(args, "--log-file", log, "--plugin", root)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			lines := make(reloadTestOutput, 4)
+			done := make(chan int, 1)
+			var errs bytes.Buffer
+			go func() { done <- run(ctx, args, strings.NewReader(""), lines, &errs) }()
+			select {
+			case <-ready:
+			case code := <-done:
+				t.Fatalf("exited before initial probe: %d %s", code, &errs)
+			case <-ctx.Done():
+				t.Fatal("watch did not start")
+			}
+			for i, want := range map[string][]string{
+				"recovery":     {`"status":"failed"`, `"status":"reloaded"`},
+				"last-failure": {`"status":"reloaded"`, `"status":"failed"`},
+				"no-log":       {`"verified":false`},
+			}[mode] {
+				if err := os.WriteFile(filepath.Join(root, "entry.js"), bytes.Repeat([]byte("x"), i+1), 0600); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case line := <-lines:
+					if !strings.Contains(line, want) {
+						t.Fatalf("want %q: %s", want, line)
+					}
+				case code := <-done:
+					t.Fatalf("watch exited during edit loop: %d %s", code, &errs)
+				case <-ctx.Done():
+					t.Fatal("watch missed an edit")
+				}
+			}
+			if mode == "last-failure" {
+				// An idle scan must not erase the previous failed outcome.
+				time.Sleep(600 * time.Millisecond)
+			}
+			cancel()
+			want := 0
+			if mode == "last-failure" {
+				want = 1
+			}
+			if rc := <-done; rc != want {
+				t.Fatalf("exit=%d want=%d %s", rc, want, &errs)
+			}
+		})
+	}
+}
+
+func TestReloadStopsEarlyAndKeepsCompileErrorPrecedence(t *testing.T) {
+	root := t.TempDir()
+	log := filepath.Join(root, "runtime.log")
+	if err := os.WriteFile(log, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	errorWritten := make(chan struct{})
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(500)
+			close(errorWritten)
+			return
+		}
+		fmt.Fprintf(f, "Reloaded dev plugin %s\n", root)
+		go func() {
+			defer close(errorWritten)
+			defer f.Close()
+			time.Sleep(20 * time.Millisecond)
+			fmt.Fprintf(f, "Unable to compile %s -- fixture error\n", filepath.Join(root, "entry.js"))
+		}()
+		w.WriteHeader(204)
+	}))
+	defer s.Close()
+	c := newClient()
+	defer c.CloseIdleConnections()
+	var out, errs bytes.Buffer
+	start := time.Now()
+	rc := runtimeReload(context.Background(), c, target{URL: s.URL}, log, "ReloadData", []string{root}, 3*time.Second, &out, &errs)
+	<-errorWritten
+	if rc != 1 || !strings.Contains(out.String(), `"status":"failed"`) || time.Since(start) >= 2*time.Second {
+		t.Fatalf("rc=%d elapsed=%s %s %s", rc, time.Since(start), &out, &errs)
 	}
 }

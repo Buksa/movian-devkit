@@ -167,7 +167,7 @@ func TestNamedSupervisorDeathKeepsOwnedChildLease(t *testing.T) {
 		got := string(raw)
 		if err == nil || !strings.Contains(got, "session lease is still held") ||
 			!strings.Contains(got, "loopback port 42317") ||
-			!strings.Contains(got, "mdev key --config FILE --target NAME Quit") ||
+			!strings.Contains(got, "mdev key --name lost-owner Quit") ||
 			!strings.Contains(got, "recorded PID "+strconv.Itoa(wantPID)+" is advisory only") ||
 			!strings.Contains(got, "--persistent followed by "+strconv.Quote(state.Profile)) ||
 			(runtime.GOOS == "linux" && !strings.Contains(got, "/proc/"+strconv.Itoa(wantPID)+"/cmdline")) {

@@ -44,30 +44,43 @@ func dialNamedRuntime(ctx context.Context, address string, state runtimeNamedSta
 	if state.ProcStart == "" || namedProcessStart(state.PID) != state.ProcStart {
 		return nil, errors.New("named session process witness missing or stale; restart the session")
 	}
-	timeout, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(timeout, "tcp4", address)
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp4", address)
 	if err != nil {
 		return nil, err
 	}
+	if err := waitNamedRuntimePeer(ctx, conn, state, check); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func waitNamedRuntimePeer(ctx context.Context, conn net.Conn, state runtimeNamedState, check func() error) error {
+	// The kernel can complete connect while the child has yet to call
+	// accept. Give the accept/visibility check its own budget, bounded by
+	// the caller's deadline. The C runtime can pause for one second after
+	// an accept error; allow a small margin for scheduling and procfs.
+	timeout, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
 	// The exact accepted socket, not merely the listening port, must
 	// be owned by the originally launched process. Do not send any bytes
 	// to an unrelated service, even if it mimics Movian's properties.
 	for {
+		if err := timeout.Err(); err != nil {
+			return fmt.Errorf("session identity witness did not match the connected socket; refusing to use this port: %w", err)
+		}
+		if namedProcessStart(state.PID) != state.ProcStart {
+			return errors.New("named session process witness changed; refusing to use this port")
+		}
 		if namedOwnsPeer(state.PID, conn.RemoteAddr().(*net.TCPAddr), conn.LocalAddr().(*net.TCPAddr)) &&
 			namedProcessStart(state.PID) == state.ProcStart {
-			if err = check(); err == nil {
-				return conn, nil
+			if err := timeout.Err(); err != nil {
+				return err
 			}
-			break
+			return check()
 		}
-		if err = runtimeSleep(timeout, 15*time.Millisecond); err != nil {
-			err = errors.New("session identity witness did not match the connected socket; refusing to use this port")
-			break
-		}
+		_ = runtimeSleep(timeout, 15*time.Millisecond)
 	}
-	_ = conn.Close()
-	return nil, err
 }
 
 func namedOwnsPeer(pid int, server, peer *net.TCPAddr) bool {

@@ -252,3 +252,43 @@ the named probe passed before the graphics backend exited with
 screenshots or reload. Compiled CLI fixtures cover those protocol flows
 without attributing that evidence to a real engine. macOS and Windows
 are cross-builds, not live checks.
+
+## Review fixes (0.2.0-dev.6)
+
+- Explicit `reload` and `watch` work without a log again. Successful
+  dispatch is unverified; named sessions still verify using their own log.
+  Watch keeps going after a failed or timed-out reload and returns the
+  latest change batch's status when interrupted.
+- JS verification polls fresh lines and returns early once every plugin has
+  a result, with a brief grace period for nearby compile errors. Missing
+  results suggest checking the startup log.
+- Linux connect and accept visibility now have separate budgets. After
+  connecting, mdev gives the original child up to 1.5 seconds to accept
+  the same socket, bounded by the operation deadline. The C accept path can
+  pause for 1 second after an error. The exact cause of the supplied
+  transient live refusal is unconfirmed. The lease, process birth time,
+  accepted socket inode and both endpoints still gate request bytes.
+- If the selected binary is missing or non-executable, its path is reported
+  and mdev does not silently launch C Movian. A configured `movian-go`
+  binary bypasses C workdir inference; its arguments are supported by
+  Movian Go 8.4.6. Named stop recovery suggests the witnessed named
+  Quit command, not a new explicit target. The README explains the
+  limits of the System name check on non-Linux Unix.
+
+| Review item | Regression test | Observed red with the old behavior |
+| --- | --- | --- |
+| 1. Explicit reload/watch without a log | `TestReloadExplicitWithoutLog`, `TestWatchReloadContinuesAndUsesLastResult/no-log` | Dispatch refused without a log. |
+| 2. Watch survives failed loads; interrupted exit reflects last result | `TestWatchReloadContinuesAndUsesLastResult` | Watch stopped at the first failure, before a corrective edit. |
+| 3. Late Linux accept on the same connection | `TestNamedWitnessWaitsForLateAccept` | Reverting to the old 1-second window fails before accept. |
+| 4. Invalid selected binary never launches the C fallback | `TestDev6BadConfiguredBinaryDoesNotFallback` | Old discovery starts the C binary and creates the fallback marker. |
+| 5. Configured Go launch remains standalone | `TestDev6ConfiguredGoLaunchUsesStandaloneWorkdir` | Old inference chooses the unrelated C checkout for a Go binary named `build.debug/movian`. |
+| 6. JS timeout points to the startup log | `TestReloadWatchVerifiesFreshLog/failure` | No initial-load hint in the timeout result. |
+| 7. Non-Linux witness warning | `TestDev6NonLinuxWitnessWarning` | Old README omits the local impersonation limitation. |
+| 8. Orphan recovery names the witnessed Quit command | `TestNamedSupervisorDeathKeepsOwnedChildLease/recovery` | Old hint suggests building an explicit target instead. |
+| 9. Poll returns early while nearby compile errors still win | `TestReloadStopsEarlyAndKeepsCompileErrorPrecedence` | Old polling consumes the full settle window. |
+
+The official Movian Go 8.4.6 Linux binary passed configured named launch,
+a working-directory check, probe, `open settings:`, and stop in an isolated
+Xvfb/loopback environment. The supplied C live report covers dev.5 on
+`5.0.1107.g6a1b1`, not a repeat run of dev.6. macOS, Windows and FreeBSD
+were cross-built; no runtime checks were performed on those hosts.

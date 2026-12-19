@@ -28,7 +28,7 @@ func TestDev5LaunchBinaryDiscovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	data, err := json.Marshal(map[string]any{"version": 1, "targets": map[string]any{"local": map[string]string{"runtime": "movian-go", "binary": configured}, "missing": map[string]string{"runtime": "m7", "binary": filepath.Join(dir, "absent")}}})
+	data, err := json.Marshal(map[string]any{"version": 1, "targets": map[string]any{"local": map[string]string{"runtime": "movian-go", "binary": configured}, "without-binary": map[string]string{"runtime": "m7", "url": "http://127.0.0.1:42000"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestDev5LaunchBinaryDiscovery(t *testing.T) {
 		{"explicit", []string{"--target", "local", "--binary", explicit}},
 		{"configured", []string{"--target", "local"}},
 		{"core", nil},
-		{"core", []string{"--target", "missing"}},
+		{"core", []string{"--target", "without-binary"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := exec.Command(cli, append([]string{"run"}, tc.args...)...)

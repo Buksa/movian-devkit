@@ -75,8 +75,8 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		return e
 	}
 	if cmd == "watch" {
-		if *log == "" || (*js && len(reloadPlugins) == 0) {
-			return fail(errors.New("watch requires a log; JS watch also requires dev plugin directories"))
+		if *log != "" && *js && len(reloadPlugins) == 0 {
+			return fail(errors.New("verified JS watch requires dev plugin directories"))
 		}
 		reload := func(a string) int {
 			if err := check(); err != nil {
@@ -97,9 +97,10 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		if e = check(); e != nil {
 			return fail(e)
 		}
+		lastReload := 0
 		for {
 			if e = runtimeSleep(ctx, 500*time.Millisecond); e != nil {
-				return 0
+				return lastReload
 			}
 			next, e := runtimeViewScan(root, *js)
 			if e != nil {
@@ -123,15 +124,17 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 					mark(name)
 				}
 			}
-			if data {
-				if rc := reload("ReloadData"); rc != 0 {
-					return rc
+			if data || view {
+				batchResult := 0
+				if data {
+					batchResult = reload("ReloadData")
 				}
-			}
-			if view {
-				if rc := reload("ReloadUI"); rc != 0 {
-					return rc
+				if view && ctx.Err() == nil {
+					if rc := reload("ReloadUI"); rc != 0 {
+						batchResult = rc
+					}
 				}
+				lastReload = batchResult
 			}
 			initial = next
 		}

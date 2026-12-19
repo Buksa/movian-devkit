@@ -68,7 +68,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.5)
+## Native port preview (0.2.0-dev.6)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
@@ -109,6 +109,8 @@ uses a stable filename there. Preview still requires the helper plugin
 and respects its file ACL; smoke still requires `--allow-ui-actions`
 for scenarios that drive the UI.
 
+#### Session security
+
 A session needs a live lease and proof that its loopback connection
 belongs to the launched runtime. Linux checks process birth and
 ownership of the accepted socket before sending HTTP or STPP bytes.
@@ -116,8 +118,11 @@ Linux requires readable process/socket information in `/proc`. Other
 Unix builds seed a distinct System name in the isolated profile
 and verify it on the same connection before issuing a command. A
 runtime that cannot expose that name on a persistent HTTP connection
-is not supported by that fallback. Do not change the System name
-during such a session. Windows requires explicit targets. Restart
+is not supported by that fallback. Any local process with access to
+Movian's loopback API can read this System name. It is not an
+authentication secret; the lease and same-connection check help avoid
+accidental port reuse but do not prevent deliberate local impersonation.
+Do not change the System name during such a session. Windows requires explicit targets. Restart
 sessions created with dev.4 or older before using the named selector.
 
 A second start is refused while the existing session holds its ownership
@@ -128,9 +133,9 @@ child or an inherited helper may still hold the lock while the control
 socket is unreachable. `mdev stop --name NAME` gives recovery guidance
 while the lease is held; `mdev session --name NAME` shows the direct child's
 recorded `pid` and port when available. Both can go stale. Prefer quitting
-the instance normally. If headless and you confirm the loopback port
-still belongs to this session, configure that explicit target and use
-`mdev key --config FILE --target NAME Quit`. On Linux you can inspect
+the instance normally, or use `mdev key --name NAME Quit` if the session
+still passes its witness check. If that fails, do not bypass it by
+using a raw port. On Linux you can inspect
 `/proc/PID/cmdline` (e.g. `tr '\0' '\n' < /proc/PID/cmdline`) and verify
 that the argument after `--persistent` exactly matches the session profile
 before terminating that exact process yourself. If the identifiers do not
@@ -145,7 +150,10 @@ optional absolute `binary` in the target selected by `--target NAME`
 `CORE/build.debug/movian`. The C core resolves as for `mdev core`:
 `--core DIR`, `MOVIAN_CORE`, then the SDK setting. A standalone Go
 target can provide its executable in the registry without providing
-a C core.
+a C core. A configured but missing or non-executable binary is an error;
+checkout fallback applies only if the target has no binary. A configured
+`movian-go` binary runs in the caller's directory without C checkout
+inference, even if named `build.*/movian`.
 
 A C binary at `CORE/build.*/movian` (including `build.linux` and
 `build.debug`) runs in the verified checkout. If its surrounding checkout
@@ -154,7 +162,8 @@ refuses when neither yields a verified C checkout. Use `--core CORE` for
 a relocated C binary. When inference falls back to a configured checkout,
 the CLI reports the selected core and the binary's inferred root on
 stderr. A standalone Movian Go binary does not require a checkout: if you
-named it `movian` in a `build.*` directory, pass `--core none` explicitly.
+pass it by explicit `--binary` and named it `movian` in a `build.*`
+directory, pass `--core none` explicitly.
 Do not use that override for a C build that needs its checkout resources. The Go CLI is the intended common tool for both engines;
 the SDK remains the plugin documentation and authoring layer. The old Python
 implementation is frozen; still-missing parity is tracked in PYTHON-PORT.md.
@@ -166,18 +175,23 @@ from `run -p`. `watch --name NAME --js --dir DIR` performs the same
 check after each JavaScript or manifest change. Only lines appended
 after dispatch count. JSON reports `reloaded`, `failed` (including
 the error line), or `timeout` per plugin, and exits nonzero unless all
-reload. C and Movian Go log spellings are recognized. **Movian Go 8.4.6
+reload. Watch prints each result and keeps watching after a failed
+reload. On interruption it exits nonzero if the most recent reload
+failed. C and Movian Go log spellings are recognized. **Movian Go 8.4.6
 does not run its dev-plugin reloader on `ReloadData`**: it refreshes
 the current page, so this version reports plugin timeouts instead of
 false success. Plain `reload` and view-only watch send `ReloadUI` and
 check for new GLW errors; the runtime does not emit per-plugin results
 for that action. The default observation window is 2s (`--settle` to
-override). This is log evidence, not a request ID; avoid concurrent
+override). JS polling can finish early once every plugin is accounted
+for. A timeout can mean the plugin was not loaded at startup; check
+the log. This is log evidence, not a request ID; avoid concurrent
 reloads of the same instance when attributing the result.
 
-For `--config FILE --target NAME`, verified reloads require
-`--log-file FILE`, plus repeatable `--plugin DIR` for JS. The target
-selector and existing witnessed runtime controls are otherwise unchanged.
+For `--config FILE --target NAME`, reload and watch also work without
+`--log-file`: successful dispatch returns `verified:false` with no
+claim about runtime results. Supply `--log-file FILE` and, for JS,
+repeatable `--plugin DIR` to verify outcomes.
 
 `types --dts` and `viewdoc --metadata/--refs` use the core's generated
 files at runtime or explicit paths. No build-machine artifact path is

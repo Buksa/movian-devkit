@@ -195,7 +195,7 @@ func runtimeNamedStopHint(errs io.Writer, dir string) {
 		return
 	}
 	if state.Port > 0 && state.Port <= 65535 {
-		fmt.Fprintf(errs, "mdev: if you verify loopback port %d still belongs to this session, configure an explicit target and run: mdev key --config FILE --target NAME Quit\n", state.Port)
+		fmt.Fprintf(errs, "mdev: to ask the instance on loopback port %d to quit, run: mdev key --name %s Quit (only works if its session witness still matches)\n", state.Port, filepath.Base(dir))
 	}
 	if state.PID > 1 {
 		if runtime.GOOS == "linux" {

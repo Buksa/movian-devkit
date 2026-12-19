@@ -92,8 +92,15 @@ func runtimeReload(ctx context.Context, c client, t target, logPath, action stri
 	if settle <= 0 || settle > 30*time.Second {
 		return fail(errors.New("reload --settle must be greater than zero and at most 30s"))
 	}
+	dispatch := func() error {
+		_, err := runtimeRequest(ctx, c, t.URL, http.MethodPost, "/api/input/action/"+action, 4096, false)
+		return err
+	}
 	if logPath == "" {
-		return fail(errors.New("reload verification requires --log-file or a named session"))
+		if err := dispatch(); err != nil {
+			return fail(err)
+		}
+		return encode(out, errs, map[string]any{"sent": []string{action}, "verified": false})
 	}
 	var dirs []string
 	seen := map[string]bool{}
@@ -119,23 +126,55 @@ func runtimeReload(ctx context.Context, c client, t target, logPath, action stri
 	if !info.Mode().IsRegular() {
 		return fail(errors.New("reload log must be a regular file"))
 	}
-	if _, err := runtimeRequest(ctx, c, t.URL, http.MethodPost, "/api/input/action/"+action, 4096, false); err != nil {
-		return fail(err)
-	}
-	if err := runtimeSleep(ctx, settle); err != nil {
-		return fail(err)
-	}
-	delta, err := smokeLogDelta(logPath, info)
-	if err != nil {
+	if err := dispatch(); err != nil {
 		return fail(err)
 	}
 	result := map[string]any{"sent": []string{action}}
 	var ok bool
 	if action == "ReloadData" {
 		var results []runtimeReloadResult
-		results, ok = runtimeReloadEvidence(delta, dirs)
+		deadline := time.Now().Add(settle)
+		// Observe a short quiet period after complete evidence so a C
+		// compile failure adjacent to a success line can still win.
+		var completeSince time.Time
+		for {
+			delta, err := smokeLogDelta(logPath, info)
+			if err != nil {
+				return fail(err)
+			}
+			results, ok = runtimeReloadEvidence(delta, dirs)
+			complete := true
+			for _, r := range results {
+				complete = complete && r.Status != "timeout"
+			}
+			now := time.Now()
+			if complete && completeSince.IsZero() {
+				completeSince = now
+			}
+			if !complete {
+				completeSince = time.Time{}
+			}
+			if !now.Before(deadline) || (complete && now.Sub(completeSince) >= 100*time.Millisecond) {
+				break
+			}
+			if err := runtimeSleep(ctx, min(100*time.Millisecond, time.Until(deadline))); err != nil {
+				return fail(err)
+			}
+		}
+		for i := range results {
+			if results[i].Status == "timeout" {
+				results[i].Detail += "; plugin not loaded at start? check the log"
+			}
+		}
 		result["plugins"] = results
 	} else {
+		if err := runtimeSleep(ctx, settle); err != nil {
+			return fail(err)
+		}
+		delta, err := smokeLogDelta(logPath, info)
+		if err != nil {
+			return fail(err)
+		}
 		var failures []string
 		for _, line := range strings.Split(delta, "\n") {
 			if runtimeViewFailure.MatchString(line) {

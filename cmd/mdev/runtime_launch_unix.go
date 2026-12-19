@@ -8,30 +8,29 @@ import (
 	"path/filepath"
 )
 
-func runtimeLaunchBinary(explicit, config, selected, core string) (string, error) {
+func runtimeLaunchBinary(explicit, config, selected, core string) (string, bool, error) {
 	if explicit != "" {
 		if !filepath.IsAbs(explicit) || hasControl(explicit) {
-			return "", fmt.Errorf("--binary must be an absolute path without control characters")
+			return "", false, fmt.Errorf("--binary must be an absolute path without control characters")
 		}
-		return explicit, nil
+		return explicit, false, nil
 	}
-	var targetProblem error
 	if selected != "" {
 		if config == "" {
 			config = "mdev.json"
 		}
 		t, err := loadTarget(config, selected)
 		if err != nil {
-			return "", fmt.Errorf("select launch target: %w", err)
+			return "", false, fmt.Errorf("select launch target: %w", err)
 		}
 		if t.Binary != "" {
-			targetProblem = launchBinaryExecutable(t.Binary)
-			if targetProblem == nil {
-				return t.Binary, nil
+			if err := launchBinaryExecutable(t.Binary); err != nil {
+				return "", false, fmt.Errorf("target %q binary %q: %w", selected, t.Binary, err)
 			}
+			return t.Binary, t.Runtime == "movian-go", nil
 		}
 	} else if config != "" {
-		return "", fmt.Errorf("--config requires --target for binary discovery")
+		return "", false, fmt.Errorf("--config requires --target for binary discovery")
 	}
 	var err error
 	if core != "none" {
@@ -43,16 +42,13 @@ func runtimeLaunchBinary(explicit, config, selected, core string) (string, error
 			path := filepath.Join(core, "build.debug", "movian")
 			err = launchBinaryExecutable(path)
 			if err == nil {
-				return path, nil
+				return path, false, nil
 			}
 		}
 	} else {
 		err = fmt.Errorf("--core none disables checkout discovery")
 	}
-	if targetProblem != nil {
-		err = fmt.Errorf("%v; %w", targetProblem, err)
-	}
-	return "", fmt.Errorf("no Movian binary found (tried --binary, selected target binary in mdev.json or --config, then $core/build.debug/movian): %w", err)
+	return "", false, fmt.Errorf("no Movian binary found (tried --binary, selected target binary in mdev.json or --config, then $core/build.debug/movian): %w", err)
 }
 
 func launchBinaryExecutable(path string) error {
