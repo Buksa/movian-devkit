@@ -14,7 +14,7 @@ automation off the old tool just because the Go command has the same name.
 | --- | --- | --- |
 | SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor` | Exact SDK doctor outcomes, built checkout gates, bindir/reachability, freshness details and editor checks differ. |
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc` | Verify Windows launchers/symlinks and test more doc drift cases; TypeScript compiler stays external. |
-| Runtime ownership | `run --binary …`, foreground supervisor on Unix, `stop --socket CONTROL_FILE` | Old named/background sessions, force/reuse, live socket-to-PID readiness, and descendant cleanup; Windows not implemented. |
+| Runtime ownership | Unix foreground and named detached sessions, lookup, token-based stop, profile reuse and wipe | UI readiness, recovery from a forcibly killed supervisor while its child is still alive, descendant cleanup and Windows support. |
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Reload needs exact plugin generation checks. Preview requires the JS helper already loaded; no implicit install. |
 | GLW | `preview --config FILE --target NAME --log-file FILE --fixture JSON FILE.view` | Verify with actual runtime(s), including missing/invalid view and the widget/scene state. Check remote shared-path behavior before claiming support. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
@@ -136,3 +136,53 @@ lookup, duplicate-name refusal and token-based stop. The exact C binary
 from the supplied report was not rerun here; C branch behavior was
 verified through compiled CLI regressions and the analyzer contract.
 Reload/watch still report dispatch, not verified per-plugin outcomes.
+
+## Review fixes (0.2.0-dev.3)
+
+- Named startup publishes `session.json` before trying to deliver the
+  receipt on a private pipe descriptor, never the supervisor's stdout or
+  stderr. The owner keeps supervising if the caller disappears. Detach
+  still limits the receipt wait to 25 seconds and cancels/reaps its own
+  supervisor on timeout or an invalid receipt.
+- The exclusive lease, shared by the owner and the started child, is the
+  session ownership record. Once acquired, the lease allows obsolete
+  dev.2 PID/“starting” markers to be removed without consulting or
+  signaling a PID from state. Lookup uses a shared lock and the writer
+  retries a short reader overlap. A lease inherited by a surviving helper
+  keeps the name blocked until the helper exits; do not remove the lock
+  file. The internal owner switch is not documented in CLI help.
+- Stop is processed during initial port discovery, not after the initial
+  wait. The client deadline also allows for the startup and shutdown
+  budgets. An interrupted start is not reported as successful.
+- C checkout validation includes `build.*`, e.g. `build.linux/movian`,
+  not just debug builds. Adjacent valid C resources take precedence over
+  configured fallback (MOVIAN_CORE or SDK config); an unverified C-layout
+  executable is refused. The standalone Movian Go path stays independent.
+- New tests cover Linux tcp6 (an IPv4-mapped loopback listener), multiple
+  candidates, and a listener that appears after the startup receipt.
+  Reload/watch still report dispatch, not per-plugin verification.
+
+### Regression evidence
+
+Go 1.23.12, Linux. Each row was checked green and then red in an
+isolated scratch copy that reverted or disabled the guarded behavior.
+The handshake timeout test exercises the production path with a shorter
+test deadline rather than waiting the full 25 seconds.
+
+| Behavior | Regression test | Failure with the fix/behavior reverted |
+| --- | --- | --- |
+| Caller dies before receipt | `TestNamedCallerDiesBeforeReceipt` | With stdout on the broken pipe the owner dies; stop cannot connect. |
+| Supervisor dies while child still holds lease | `TestNamedSupervisorDeathKeepsOwnedChildLease` | Without the child's inherited lease a second start is allowed. |
+| Obsolete ownership marker | `TestNamedSessionStaleSafety` | A free lease is blocked by the old “starting” or reused-PID marker. |
+| Stop during startup | `TestNamedStopDuringStartup` | Stop waits unacceptably long for the port. |
+| Lookup does not act as an owner | `TestNamedLookupAndStartLeaseModes` | A lookup incorrectly reports another reader as an owner. |
+| Internal switch stays private | `TestNamedOwnerHiddenInHelp` | The owner switch appears in `run -h`. |
+| Detach failure handling | `TestNamedHandshakeBadReceiptAndTimeout` | Malformed receipt accepted or deadline not honored. |
+| Default C build, configured fallback, bad markers | `TestRuntimePlatformBuildWorkingDirectory` | Wrong cwd for platform builds/fallback, or invalid core accepted. |
+| Owned tcp6 port and candidate selection | `TestNamedSessionOwnedHTTPPortTCP6AndSeveralListeners` | tcp6 is missed or a foreign listener is selected. |
+| Late Linux port | `TestNamedSessionLateHTTPPortCLI` | Lookup keeps returning zero after the owned listener becomes available. |
+
+The supplied dev.2 live report confirmed the original fixes and named
+session lifecycle on C Movian 5.0.1107.g6a1b1. Dev.3 verification uses
+compiled process/HTTP fixtures and is not a new run on that exact C
+binary, on official M7 hardware, or under macOS/Windows.

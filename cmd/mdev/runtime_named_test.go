@@ -5,13 +5,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -111,27 +109,19 @@ while :; do :; done
 
 func TestNamedSessionStaleSafety(t *testing.T) {
 	d := t.TempDir()
-	for _, active := range []string{"starting", fmt.Sprint(os.Getpid())} {
-		if err := runtimeNamedAtomic(d, "active", []byte(active)); err != nil {
+	for _, oldMarker := range []string{"starting", fmt.Sprint(os.Getpid())} {
+		if err := runtimeNamedAtomic(d, "active", []byte(oldMarker)); err != nil {
 			t.Fatal(err)
 		}
-		if f, err := runtimeNamedAcquire(d); err == nil {
-			f.Close()
-			t.Fatal("accepted ambiguous live marker", active)
+		f, err := runtimeNamedAcquire(d)
+		if err != nil {
+			t.Fatalf("free lease blocked by old marker %q: %v", oldMarker, err)
 		}
+		if _, err := os.Stat(filepath.Join(d, "active")); !os.IsNotExist(err) {
+			t.Errorf("obsolete marker not removed: %v", err)
+		}
+		f.Close()
 	}
-	const absentPID = 2147483647
-	if !errors.Is(syscall.Kill(absentPID, 0), syscall.ESRCH) {
-		t.Skip("test's absent PID is not provably absent")
-	}
-	if err := runtimeNamedAtomic(d, "active", []byte(fmt.Sprint(absentPID))); err != nil {
-		t.Fatal(err)
-	}
-	f, err := runtimeNamedAcquire(d)
-	if err != nil {
-		t.Fatal("refused provably absent PID", err)
-	}
-	f.Close()
 }
 
 func TestNamedSessionLookupRefreshesLease(t *testing.T) {

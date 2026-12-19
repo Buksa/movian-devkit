@@ -58,7 +58,7 @@ For legacy bridging, specify the absolute path to an executable you trust. On PO
 ## Compatibility and scope
 
 - Official Movian Go **8.4.6 Linux amd64**: native probe and property reads exercised on an isolated running release; a void property, unrelated HTTP 200 HTML, and the listener's fallback port were checked.
-- Movian 6 and M7: configured target types and source-level protocol assumptions only; native CLI behavior has not been verified against their running builds.
+- C Movian: the supplied Linux live report covers dev.2 on 5.0.1107.g6a1b1. Dev.3 adds CLI process fixtures; it was not rerun on that specific build or on official M7 hardware.
 - Windows and macOS releases are cross-compiled, not run. Linux arm64 build is also cross-compiled; Android, Fire TV, Raspberry Pi, and console runtimes were not tested with this CLI.
 
 There is no runtime launch/stop, plugin installation, reload, screenshot, STPP/MGPP, MCP, or automatic target discovery in 0.1. Use the existing mdev for its existing tasks. New capabilities should be added only after testing each runtime and platform independently.
@@ -68,7 +68,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.2)
+## Native port preview (0.2.0-dev.3)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
@@ -77,7 +77,7 @@ for commands and flags that have not reached parity. This is a development
 preview, **not** a complete replacement for the old toolchain. See
 [the port ledger](docs/PYTHON-PORT.md) for commands and known differences.
 
-### Named background sessions (0.2.0-dev.2, Unix)
+### Named background sessions (Unix)
 
 ```sh
 mdev run --name plugin-dev --binary /checkout/movian/build.debug/movian -p /path/to/plugin page:home
@@ -85,18 +85,27 @@ mdev session --name plugin-dev
 mdev stop --name plugin-dev
 ```
 
-The named supervisor detaches from the shell. Its record gives the profile,
-log, control descriptor and detected HTTP port. Configure subsequent HTTP
-commands with that port on loopback and your own stable target witness.
-The process is not considered UI-ready merely because it started.
-A second live run of the same name is refused. Starting it again after
-shutdown reuses the profile; explicitly add `--wipe` to replace it.
-The per-user state is separate from Python mdev. An unnamed run is still
-foreground and can be stopped with its printed `--socket` descriptor.
+The named supervisor runs independently of the shell and of the original
+`mdev run` process. If a caller is killed during startup, use
+`mdev stop --name NAME` to stop the owned instance, even before its HTTP
+port is known. Lookup reports the profile, log, control descriptor and
+detected port. Use a current port with loopback and an explicit target
+witness; `port:0` means unknown and startup does not prove UI readiness.
 
-A C debug binary at `CORE/build.debug/movian` runs in the verified checkout
-root regardless of the caller's directory. Use `--core CORE` for a C
-binary built at a different path. A standalone Movian Go binary does not
-require a checkout. The Go CLI is the intended common tool for both engines;
+A second start is refused while the existing session holds its ownership
+lock. After shutdown the profile is reused unless you add `--wipe`.
+After a reboot or crash, an obsolete dev.2 marker is cleared once the
+lock is free. If the **supervisor itself** was forcibly killed, the
+child or an inherited helper may still hold the lock while the control
+socket is unreachable. Close that instance normally and retry when it
+exits; do not delete `owner.lock` or kill a PID from an old record.
+The state is private per user and separate from Python mdev. An unnamed
+run is still foreground and can be stopped with its `--socket` descriptor.
+
+A C binary at `CORE/build.*/movian` (including `build.linux` and
+`build.debug`) runs in the verified checkout. If its surrounding checkout
+does not validate, mdev checks `MOVIAN_CORE` or the SDK core setting and
+refuses when neither yields a verified C checkout. Use `--core CORE` for
+a relocated C binary. A standalone Movian Go binary does not require a checkout. The Go CLI is the intended common tool for both engines;
 the SDK remains the plugin documentation and authoring layer. The old Python
 implementation is frozen; still-missing parity is tracked in PYTHON-PORT.md.

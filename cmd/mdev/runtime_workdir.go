@@ -4,24 +4,40 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // C Movian development builds resolve dataroot:// relative to their
-// checkout. Distributable Movian Go builds use bundled resources and do not
-// need a checkout; only the known C debug-build layout is inferred.
+// checkout. Do not apply C-specific SDK configuration to a standalone
+// runtime unless the binary matches the C build layout.
 func runtimeWorkDir(binary, explicit string) (string, error) {
-	root := explicit
-	if root == "" {
-		candidate := binary
-		if resolved, err := filepath.EvalSymlinks(binary); err == nil {
-			candidate = resolved
-		}
-		build := filepath.Dir(candidate)
-		if filepath.Base(candidate) != "movian" || filepath.Base(build) != "build.debug" {
-			return "", nil
-		}
-		root = filepath.Dir(build)
+	if explicit != "" {
+		return validateCWorkDir(explicit)
 	}
+	candidate := binary
+	if resolved, err := filepath.EvalSymlinks(binary); err == nil {
+		candidate = resolved
+	}
+	build := filepath.Dir(candidate)
+	if filepath.Base(candidate) != "movian" || !strings.HasPrefix(filepath.Base(build), "build.") {
+		return "", nil
+	}
+	inferred, inferredErr := validateCWorkDir(filepath.Dir(build))
+	if inferredErr == nil {
+		return inferred, nil
+	}
+	root, _, err := resolveCore("")
+	if err == nil {
+		var path string
+		path, err = validateCWorkDir(root)
+		if err == nil {
+			return path, nil
+		}
+	}
+	return "", fmt.Errorf("C Movian binary %s needs a verified checkout; set --core: inferred core: %v; configured core: %w", binary, inferredErr, err)
+}
+
+func validateCWorkDir(root string) (string, error) {
 	if !filepath.IsAbs(root) || hasControl(root) {
 		return "", fmt.Errorf("--core must be an absolute C Movian checkout path")
 	}

@@ -86,27 +86,31 @@ func runtimeNamedAcquire(dir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	// Lookup takes a short-lived shared lock to observe the lease. Retry a
+	// brief overlap rather than treating a simultaneous reader as an owner.
+	deadline := time.Now().Add(100 * time.Millisecond)
+	for {
+		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || !time.Now().Before(deadline) {
+			lock.Close()
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				return nil, errors.New("named session already running or starting")
+			}
+			return nil, err
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The supervisor and direct child share the lease. An old marker left
+	// by dev.2 does not convey ownership once the lock can be acquired.
+	active := filepath.Join(dir, "active")
+	if err = os.Remove(active); err != nil && !os.IsNotExist(err) {
 		lock.Close()
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("named session already running or starting")
-		}
-		return nil, err
+		return nil, fmt.Errorf("remove obsolete session marker %s: %w", active, err)
 	}
-	raw, err := runtimeReadBounded(filepath.Join(dir, "active"), 128)
-	if os.IsNotExist(err) {
-		return lock, nil
-	}
-	if err == nil {
-		pid, e := strconv.Atoi(strings.TrimSpace(string(raw)))
-		// PID is only used for liveness, never to signal or terminate. Reuse
-		// of a stored PID is ambiguous and therefore refuses replacement.
-		if e == nil && pid > 1 && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
-			return lock, nil
-		}
-	}
-	lock.Close()
-	return nil, errors.New("stale session ownership is not proven gone")
+	return lock, nil
 }
 
 func runtimeNamedAtomic(dir, name string, data []byte) error {
@@ -140,13 +144,13 @@ func runtimeNamedLookup(name string) (runtimeNamedState, error) {
 	if err = json.Unmarshal(raw, &state); err != nil {
 		return state, err
 	}
-	lock, err := os.OpenFile(filepath.Join(dir, "owner.lock"), os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	lock, err := os.OpenFile(filepath.Join(dir, "owner.lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return state, err
 	}
 	defer lock.Close()
 	state.LeaseHeld = false // A persisted receipt describes startup, not current ownership.
-	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 	if errors.Is(err, syscall.EWOULDBLOCK) {
 		state.LeaseHeld = true
 		err = nil
@@ -154,7 +158,7 @@ func runtimeNamedLookup(name string) (runtimeNamedState, error) {
 	return state, err
 }
 
-func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer) error {
+func runtimeNamedDetach(ctx context.Context, args []string, out io.Writer) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -162,12 +166,18 @@ func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer)
 	arg := append([]string{"run", "--named-owner"}, args[1:]...)
 	proc := exec.Command(self, arg...)
 	proc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return runtimeNamedHandshake(ctx, proc, out, 25*time.Second)
+}
+
+// Use a private fd (not stdout/stderr): Go does not terminate on EPIPE
+// there if the caller disappears before the receipt is ready.
+func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out io.Writer, timeout time.Duration) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
 	}
 	defer r.Close()
-	proc.Stdout, proc.Stderr = w, w
+	proc.ExtraFiles = []*os.File{w}
 	err = proc.Start()
 	_ = w.Close()
 	if err != nil {
@@ -179,13 +189,18 @@ func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer)
 	}
 	result := make(chan answer, 1)
 	go func() { s, e := bufio.NewReader(io.LimitReader(r, 16385)).ReadString('\n'); result <- answer{s, e} }()
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	cancelStart := func() {
+		// Stop only this started supervisor and let it reap its own child.
+		_ = proc.Process.Signal(syscall.SIGTERM)
+		_ = proc.Wait()
+	}
 	select {
 	case a := <-result:
 		var state runtimeNamedState
 		if a.err != nil || json.Unmarshal([]byte(a.msg), &state) != nil || !state.Started {
-			_ = proc.Wait()
+			cancelStart()
 			return fmt.Errorf("named supervisor did not start: %s", strings.TrimSpace(a.msg))
 		}
 		if err = proc.Process.Release(); err != nil {
@@ -194,8 +209,7 @@ func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer)
 		_, err = io.WriteString(out, a.msg)
 		return err
 	case <-ctx.Done():
-		_ = proc.Process.Signal(syscall.SIGTERM)
-		_ = proc.Wait()
+		cancelStart()
 		return ctx.Err()
 	}
 }
