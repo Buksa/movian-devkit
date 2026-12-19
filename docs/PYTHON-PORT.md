@@ -14,7 +14,7 @@ automation off the old tool just because the Go command has the same name.
 | --- | --- | --- |
 | SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor` | Exact SDK doctor outcomes, built checkout gates, bindir/reachability, freshness details and editor checks differ. |
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc` | Verify Windows launchers/symlinks and test more doc drift cases; TypeScript compiler stays external. |
-| Runtime ownership | Unix foreground and named detached sessions, lookup, token-based stop, profile reuse and wipe | UI readiness, recovery from a forcibly killed supervisor while its child is still alive, descendant cleanup and Windows support. |
+| Runtime ownership | Unix foreground and named detached sessions, lookup, token-based stop, profile reuse and wipe, named UI readiness | Foreground UI readiness, recovery from a forcibly killed supervisor while its child is still alive, descendant cleanup and Windows support. |
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Verified reload uses the C/Go log delta, not an action correlation ID. Preview requires the JS helper already loaded; no implicit install. |
 | GLW | `preview --config FILE --target NAME --log-file FILE --fixture JSON FILE.view` | Verify with actual runtime(s), including missing/invalid view and the widget/scene state. Check remote shared-path behavior before claiming support. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
@@ -292,3 +292,37 @@ a working-directory check, probe, `open settings:`, and stop in an isolated
 Xvfb/loopback environment. The supplied C live report covers dev.5 on
 `5.0.1107.g6a1b1`, not a repeat run of dev.6. macOS, Windows and FreeBSD
 were cross-built; no runtime checks were performed on those hosts.
+
+## Changes (0.2.0-dev.7)
+
+- `run --name` now waits up to `--ready-timeout` (20 s by default, max
+  2m, including port discovery). Before reporting `ready_verified:true`
+  it uses the existing named witness transport, waits for a positive
+  GLW frame width, and runs the same probe as `probe --name` to check
+  the exact startup route (`page:home` unless you supplied a start URL).
+  Expiry returns a started session with `ready_verified:false` and a
+  stderr hint; token-based stop still works during startup.
+- In the pinned C source, `src/api/httpcontrol.c:hc_open` calls
+  `event_to_ui` and returns a redirect without waiting for delivery.
+  `src/event.c:event_to_ui` sends to the GLW UI event sink, while X11
+  calls `nav_spawn` before GLW initializes that sink and loads the view
+  universe. A navigator can therefore already expose home while an
+  early open never reaches it. GLW publishes its width from
+  `glw_prepare_frame` (Go publishes the equivalent property); this is a
+  stronger startup signal than home alone. The live dev.6 report (ten
+  immediate failures and a successful open after warm-up) fits that
+  path, but does not trace the exact failed event. Fix the named-launch
+  contract rather than retrying a possibly delivered action or requiring
+  home on ordinary opens from another page. Foreground launch has no
+  readiness contract; its private stop descriptor is published as before.
+- Official Movian Go 8.4.6 on Linux/Xvfb: three named starts with a dev
+  plugin returned `ready_verified:true`; immediate `open settings:`
+  and stop passed each time. The supplied C build
+  `5.0.1107.g6a1b1` was not available for a dev.7 live rerun. A separate
+  attempt on official M7 Linux 7.0.273 hit `GLXBadContextTag` under Xvfb
+  before readiness and does not validate M7 navigation.
+
+| Regression | Guard | Red check |
+| --- | --- | --- |
+| A listener and navigator can appear before the UI accepts navigation | `TestNamedStartupWaitsForNavigation/immediate-open` | The fake runtime discards opens until its frame and home gates are released. With the startup readiness check reverted, `run` returns before the frame and the test fails. |
+| Expiry keeps the runtime owned and stoppable | `TestNamedStartupWaitsForNavigation/timeout-keeps-session` | With the stderr hint removed, the timeout case fails for a missing hint. The green case also verifies the false receipt and token-based stop. |

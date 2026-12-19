@@ -68,7 +68,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.6)
+## Native port preview (0.2.0-dev.7)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
@@ -81,8 +81,7 @@ preview, **not** a complete replacement for the old toolchain. See
 
 ```sh
 export MOVIAN_CORE=/checkout/movian
-mdev run --name dev -p . page:home
-mdev probe --name dev
+mdev run --name dev -p .
 mdev open --name dev settings:
 mdev shot --name dev
 mdev log --name dev --tail 40
@@ -95,9 +94,16 @@ The named supervisor runs independently of the shell and of the original
 `mdev run` process. If a caller is killed during startup, use
 `mdev stop --name NAME` to stop the owned instance, even before its HTTP
 port is known. `mdev session --name NAME` reports the profile, log,
-control descriptor and detected port; `port:0` means unknown. Wait for
-`mdev probe --name NAME` before driving the UI; a cold start can need
-additional time.
+control descriptor and detected port; `port:0` means unknown.
+`run --name` waits for the named session witness, a GLW frame size, and
+the initial navigator page (`page:home`, or the exact start URL passed
+as the final argument). With `ready_verified:true`, you can run
+`open --name` immediately. The total readiness budget defaults to 20 s;
+override it with `--ready-timeout` (for example, `45s`; max 2m).
+If it expires, the session stays running and `run` prints
+`ready_verified:false` plus a warning on stderr. Headless sessions or
+start URLs that redirect may time out; the receipt is a startup
+observation, not a live liveness check.
 
 `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`, `probe`,
 `preview`, `agent snapshot|watch|prop-debug`, and `smoke run` accept
@@ -142,7 +148,9 @@ before terminating that exact process yourself. If the identifiers do not
 match, do not signal it. Do not delete `owner.lock`. mdev never signals a
 PID read from its state files.
 The state is private per user and separate from Python mdev. An unnamed
-run is still foreground and can be stopped with its `--socket` descriptor.
+run remains a foreground supervisor with a started-only receipt and can
+be stopped with its `--socket` descriptor. `--ready-timeout` is for named
+sessions only.
 
 Launch executable precedence: explicit absolute `--binary`, then the
 optional absolute `binary` in the target selected by `--target NAME`

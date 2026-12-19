@@ -83,7 +83,7 @@ func execNamedFixture(t *testing.T, mdev string, args ...string) ([]byte, error)
 func TestNamedCallerDiesBeforeReceipt(t *testing.T) {
 	mdev := buildTestMdev(t)
 	fixture, dir := lifecycleFixture(t)
-	proc := exec.Command(mdev, "run", "--name", "stranded", "--binary", fixture)
+	proc := exec.Command(mdev, "run", "--name", "stranded", "--binary", fixture, "--ready-timeout", "2s")
 	var output bytes.Buffer
 	proc.Stdout, proc.Stderr = &output, &output
 	if err := proc.Start(); err != nil {
@@ -124,7 +124,7 @@ func TestNamedSupervisorDeathKeepsOwnedChildLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	proc := exec.Command(mdev, "run", "--named-owner", "--name", "lost-owner", "--binary", fixture)
+	proc := exec.Command(mdev, "run", "--named-owner", "--name", "lost-owner", "--binary", fixture, "--ready-timeout", "500ms")
 	proc.ExtraFiles = []*os.File{w}
 	if err = proc.Start(); err != nil {
 		w.Close()
@@ -273,7 +273,7 @@ func TestNamedHandshakeBadReceiptAndTimeout(t *testing.T) {
 			defer cancel()
 			proc := exec.CommandContext(ctx, "/bin/sh", "-c", tc.script)
 			var out bytes.Buffer
-			err := runtimeNamedHandshake(ctx, proc, &out, tc.deadline)
+			err := runtimeNamedHandshake(ctx, proc, &out, io.Discard, tc.deadline)
 			if tc.want != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.want) {
 					t.Fatalf("malformed receipt not rejected: %v", err)

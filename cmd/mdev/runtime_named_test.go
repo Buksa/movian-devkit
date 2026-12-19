@@ -38,13 +38,17 @@ while :; do :; done
 	run := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 		defer cancel()
-		return exec.CommandContext(ctx, mdev, args...).CombinedOutput()
+		out, err := exec.CommandContext(ctx, mdev, args...).Output()
+		if exit, ok := err.(*exec.ExitError); ok {
+			out = append(out, exit.Stderr...)
+		}
+		return out, err
 	}
 	stop := func() { _, _ = run("stop", "--name", "pluginQA") }
 	t.Cleanup(stop)
 	start := func(wipe bool) runtimeNamedState {
 		t.Helper()
-		args := []string{"run", "--name", "pluginQA", "--binary", fixture}
+		args := []string{"run", "--name", "pluginQA", "--binary", fixture, "--ready-timeout", "500ms"}
 		if wipe {
 			args = append(args, "--wipe")
 		}

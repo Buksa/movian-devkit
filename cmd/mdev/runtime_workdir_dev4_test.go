@@ -52,7 +52,8 @@ func TestRuntimeCoreOverrideAndFallbackWarning(t *testing.T) {
 			args := []string{"run", "--binary", binary}
 			if tc.named {
 				script += "trap 'exit 0' INT\necho 'http-server: Listening on port 42317'\nwhile :; do :; done\n"
-				args = append(args, "--name", "fallback")
+				args = append(args, "--name", "fallback", "--ready-timeout", "500ms")
+				tc.warning += "mdev: session \"fallback\" started but UI readiness was not verified; check the log or retry after startup.\n"
 			}
 			if tc.override {
 				args = append(args, "--core", "none")

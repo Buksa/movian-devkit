@@ -61,7 +61,7 @@ func TestDev5NamedAttachedCLI(t *testing.T) {
 	t.Cleanup(func() { _, _ = cmd("stop", "--name", "devtest") })
 	out := good("run", "--name", "devtest", "--binary", worker, "-p", d)
 	var receipt runtimeNamedState
-	if err := json.Unmarshal(out, &receipt); err != nil || receipt.Witness != "" || receipt.Port == 0 {
+	if err := json.Unmarshal(out, &receipt); err != nil || receipt.Witness != "" || receipt.Port == 0 || !receipt.Ready {
 		t.Fatalf("start receipt: %v %s", err, out)
 	}
 	dir := filepath.Dir(receipt.Log)
@@ -160,7 +160,15 @@ func TestDev5NamedFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Close()
+	gate := os.Getenv("MDEV_TEST_FRAME_GATE")
 	current := "page:home"
+	if gate != "" {
+		current = "page:boot"
+	}
+	present := func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}
 	var mu sync.Mutex
 	fmt.Printf("http-server: Listening on port %d\n", l.Addr().(*net.TCPAddr).Port)
 	err = http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -170,11 +178,30 @@ func TestDev5NamedFixture(t *testing.T) {
 		case "/api/prop/" + namedWitnessProp:
 			w.Header().Set("Content-Type", "text/plain")
 			fmt.Fprintln(w, "systemname (ref:1 xref:0) is a", settings["sysname"])
+		case "/api/prop/global/userinterfaces":
+			fixtureValue(w, "userinterfaces", "directory\n  ui")
+		case "/api/prop/global/userinterfaces/ui":
+			fixtureValue(w, "ui", "directory\n  width")
+		case "/api/prop/global/userinterfaces/ui/width":
+			width := "1280"
+			if gate != "" && !present(gate+".frame") {
+				width = "0"
+				_ = os.WriteFile(gate+".frame-polled", nil, 0600)
+			}
+			fixtureValue(w, "width", width)
 		case "/api/prop/global/navigators/current/currentpage/url":
+			if gate != "" && current == "page:boot" {
+				_ = os.WriteFile(gate+".url-polled", nil, 0600)
+				if present(gate + ".home") {
+					current = "page:home"
+				}
+			}
 			w.Header().Set("Content-Type", "text/plain")
 			fmt.Fprintln(w, "url (ref:1 xref:0) is a", current)
 		case "/api/open":
-			current = r.URL.Query().Get("url")
+			if gate == "" || (present(gate+".frame") && current == "page:home") {
+				current = r.URL.Query().Get("url")
+			}
 		case "/api/input/action/ReloadData":
 			fmt.Println("plugins [INFO]: Reloaded dev plugin: file://" + plugin)
 		case "/api/input/action/Back":

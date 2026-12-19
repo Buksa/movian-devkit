@@ -118,6 +118,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	selected := f.String("target", "", "target whose configured binary may be launched")
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	name := f.String("name", "", "named background session")
+	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session UI readiness budget (up to 2m)")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
 	parse := args[1:]
 	namedOwner := len(parse) > 0 && parse[0] == "--named-owner"
@@ -157,6 +158,18 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || namedOwner)) {
 		return 2
 	}
+	if *readyTimeout <= 0 || *readyTimeout > 2*time.Minute {
+		fmt.Fprintln(errs, "mdev: --ready-timeout must be >0 and <=2m")
+		return 2
+	}
+	if *name == "" {
+		explicitReadyTimeout := false
+		f.Visit(func(v *flag.Flag) { explicitReadyTimeout = explicitReadyTimeout || v.Name == "ready-timeout" })
+		if explicitReadyTimeout {
+			fmt.Fprintln(errs, "mdev: --ready-timeout requires --name")
+			return 2
+		}
+	}
 	resolved, standaloneGo, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
 	if e != nil {
 		return fail(e)
@@ -180,7 +193,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		return fail(e)
 	}
 	if *name != "" && !namedOwner {
-		if e := runtimeNamedDetach(ctx, args, out); e != nil {
+		if e := runtimeNamedDetach(ctx, args, out, errs, *readyTimeout); e != nil {
 			return fail(e)
 		}
 		return 0
@@ -383,12 +396,12 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	status := 0
 	if namedOwner {
 		s := runtimeNamedState{ProcStart: procStart, Witness: witness, Plugins: plugins, Name: *name, Profile: persistent, Log: log, Socket: socket, PID: process.Process.Pid, Started: true, LeaseHeld: true}
-		portCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		readyCtx, cancel := context.WithTimeout(ctx, *readyTimeout)
 		defer cancel()
 		tick := time.NewTicker(100 * time.Millisecond)
 	waitPort:
 		for {
-			s.Port = runtimeNamedPort(portCtx, log, process.Process.Pid)
+			s.Port = runtimeNamedPort(readyCtx, log, process.Process.Pid)
 			if s.Port > 0 {
 				break
 			}
@@ -402,7 +415,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			case stopConn = <-request:
 				fmt.Fprintln(errs, "mdev: named startup stopped")
 				break waitPort
-			case <-portCtx.Done():
+			case <-readyCtx.Done():
 				if ctx.Err() != nil {
 					status = 1
 				}
@@ -410,19 +423,48 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			case <-tick.C:
 			}
 		}
-		cancel()
 		tick.Stop()
 		if status == 0 && stopConn == nil {
+			// Publish private identity first so readiness uses exactly the
+			// same witnessed HTTP path as subsequent named commands.
 			if e = runtimeNamedSave(root, s); e != nil {
 				status = fail(e)
-			} else {
-				// Publication on disk is authoritative. A vanished caller
-				// must not cause the owner to quit or tear down Movian.
+			} else if s.Port > 0 && readyCtx.Err() == nil {
+				route := "page:home"
+				if f.NArg() == 1 {
+					route = f.Arg(0)
+				}
+				result := make(chan bool, 1)
+				go func() { result <- runtimeWaitNamedReady(readyCtx, *name, route) }()
+				select {
+				case s.Ready = <-result:
+				case e = <-wait:
+					cancel()
+					<-result
+					return fail(fmt.Errorf("Movian exited before named session was ready: %v", e))
+				case <-ctx.Done():
+					status = 1
+					cancel()
+					<-result
+				case stopConn = <-request:
+					fmt.Fprintln(errs, "mdev: named startup stopped")
+					cancel()
+					<-result
+				}
+				if s.Ready {
+					if e = runtimeNamedSave(root, s); e != nil {
+						status = fail(e)
+					}
+				}
+			}
+			if status == 0 && stopConn == nil {
+				// A vanished caller must not tear down the owned runtime.
 				public := s
 				public.Witness, public.ProcStart, public.Plugins = "", "", nil
 				_ = encode(receipt, io.Discard, public)
 			}
 		}
+		cancel()
 		if status == 0 {
 			_ = receipt.Close()
 			errs = io.Discard

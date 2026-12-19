@@ -118,10 +118,10 @@ func TestNamedSessionLateHTTPPortCLI(t *testing.T) {
 	run := func(args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		return exec.CommandContext(ctx, mdev, args...).CombinedOutput()
+		return exec.CommandContext(ctx, mdev, args...).Output()
 	}
 	t.Cleanup(func() { _, _ = run("stop", "--name", "late") })
-	out, err := run("run", "--name", "late", "--binary", shim)
+	out, err := run("run", "--name", "late", "--binary", shim, "--ready-timeout", "600ms")
 	var state runtimeNamedState
 	if err != nil || json.Unmarshal(out, &state) != nil || !state.Started || state.Port != 0 {
 		t.Fatalf("startup must return before HTTP is available: %q %v", out, err)

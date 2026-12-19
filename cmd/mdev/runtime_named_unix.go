@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -208,7 +209,7 @@ func runtimeNamedStopHint(errs io.Writer, dir string) {
 	}
 }
 
-func runtimeNamedDetach(ctx context.Context, args []string, out io.Writer) error {
+func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer, readyTimeout time.Duration) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -216,12 +217,12 @@ func runtimeNamedDetach(ctx context.Context, args []string, out io.Writer) error
 	arg := append([]string{"run", "--named-owner"}, args[1:]...)
 	proc := exec.Command(self, arg...)
 	proc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return runtimeNamedHandshake(ctx, proc, out, 25*time.Second)
+	return runtimeNamedHandshake(ctx, proc, out, errs, readyTimeout+10*time.Second)
 }
 
 // Use a private fd (not stdout/stderr): Go does not terminate on EPIPE
 // there if the caller disappears before the receipt is ready.
-func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out io.Writer, timeout time.Duration) error {
+func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Writer, timeout time.Duration) error {
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -256,12 +257,62 @@ func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out io.Writer, t
 		if err = proc.Process.Release(); err != nil {
 			return err
 		}
+		if !state.Ready {
+			fmt.Fprintf(errs, "mdev: session %q started but UI readiness was not verified; check the log or retry after startup.\n", state.Name)
+		}
 		_, err = io.WriteString(out, a.msg)
 		return err
 	case <-ctx.Done():
 		cancelStart()
 		return ctx.Err()
 	}
+}
+
+// A C navigator can expose home before GLW starts: HTTP /api/open sends
+// to the UI event sink rather than directly to the navigator. Also require
+// a positive frame width, published by GLW's prepare-frame path in C and Go.
+func runtimeWaitNamedReady(ctx context.Context, name, route string) bool {
+	t, err := resolveNamedTarget(name)
+	if err != nil {
+		return false
+	}
+	c := t.client()
+	defer c.CloseIdleConnections()
+	const uiRoot = "global/userinterfaces"
+	ready := func(ctx context.Context) bool {
+		// Prop lookups can create missing nodes on C and Go. Do not resolve
+		// the UI subtree before GLW registers its own UI and width properties.
+		root, err := c.prop(ctx, t.URL, uiRoot)
+		if err != nil || !slices.Contains(root.Children, "ui") {
+			return false
+		}
+		ui, err := c.prop(ctx, t.URL, uiRoot+"/ui")
+		if err != nil || !slices.Contains(ui.Children, "width") {
+			return false
+		}
+		width, err := c.prop(ctx, t.URL, uiRoot+"/ui/width")
+		if err != nil {
+			return false
+		}
+		n, _ := strconv.Atoi(width.Value)
+		if !width.hasValue() || n <= 0 {
+			return false
+		}
+		p, err := c.probe(ctx, name, t.target)
+		return err == nil && p.navigationURL == route
+	}
+	for ctx.Err() == nil {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		ok := ready(probeCtx)
+		cancel()
+		if ok && ctx.Err() == nil {
+			return true
+		}
+		if runtimeSleep(ctx, 100*time.Millisecond) != nil {
+			break
+		}
+	}
+	return false
 }
 
 var runtimePortLine = regexp.MustCompile(`(?im)(?:http-server\s*:\s*listening on port\s+|\bHTTP\s+\[(?:DEBUG|INFO)\s*\]\s*:\s*(?:HTTP control server )?listening on port\s+)([0-9]{1,5})\b`)

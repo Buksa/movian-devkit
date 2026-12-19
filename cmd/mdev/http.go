@@ -159,6 +159,7 @@ type probeResult struct {
 	RuntimeAttested   bool   `json:"runtime_attested"`
 	NavigationScheme  string `json:"navigation_scheme"`
 	NavigationType    string `json:"navigation_type"`
+	navigationURL     string
 }
 
 func (c client) probe(ctx context.Context, name string, t target) (probeResult, error) {
@@ -214,6 +215,7 @@ func (c client) probe(ctx context.Context, name string, t target) (probeResult, 
 	}
 	out.NavigationScheme, _, _ = strings.Cut(navURL.Value, ":")
 	out.NavigationType = navType.Value
+	out.navigationURL = navURL.Value
 	return out, nil
 }
 
