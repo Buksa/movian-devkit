@@ -326,3 +326,35 @@ were cross-built; no runtime checks were performed on those hosts.
 | --- | --- | --- |
 | A listener and navigator can appear before the UI accepts navigation | `TestNamedStartupWaitsForNavigation/immediate-open` | The fake runtime discards opens until its frame and home gates are released. With the startup readiness check reverted, `run` returns before the frame and the test fails. |
 | Expiry keeps the runtime owned and stoppable | `TestNamedStartupWaitsForNavigation/timeout-keeps-session` | With the stderr hint removed, the timeout case fails for a missing hint. The green case also verifies the false receipt and token-based stop. |
+
+## Changes (0.2.0-dev.8)
+
+A page with `model/type=directory` is a normal plugin page, not an
+unfinished transition. The plain-text HTTP API emits the same bare
+`is a directory` line for that string and an empty property directory.
+Only call sites expecting a scalar now interpret the bare marker as
+text; an actual directory with children is not accepted as a scalar.
+
+| Property caller | Interpretation |
+| --- | --- |
+| `probe` navigation URL and type, and the named startup check that reuses it | Known scalars; scheme/type validation is unchanged. |
+| `open` type and title | Known scalars; the URL and loading checks still require the expected route and `0` or void. |
+| Smoke `open` title and loading; `assert_prop` on the current page's type and title | Scalar interpretation. Popups remain a tree; arbitrary property assertions still report child counts for directories. |
+| `prop`, `props` and the agent snapshot | Keep the generic parsed shape and directory children; never reinterpret an arbitrary empty tree. |
+| Configured witnesses and the named connection witness | Keep strict value matching and the existing registry rejection of the ambiguous marker as an expected property value. No change to target identity or transport. |
+| Named readiness frame width and preview active view | Width must be positive numeric and the active view must match a `file://` path; the marker cannot match either. |
+| Parser and property-tree collectors | Keep directory detection, including empty directories and C subscriber metadata. |
+
+The supplied C Movian `5.0.1107.g6a1b1` dev.7 report verified 10/10
+immediate settings opens and diagnosed 3/3 false timeouts on
+`devkitlive:home` after the correct URL, title, and loading state had
+already appeared. That exact C build was not available locally for a
+dev.8 rerun. On official Movian Go 8.4.6 (Linux/Xvfb) the wire response
+was also the bare `is a directory` line: dev.7 timed out, while dev.8
+passed three immediate named opens and probes and reported
+`ready_verified:true` when launched directly on the plugin route.
+
+| Regression | Guard | Red check |
+| --- | --- | --- |
+| The same bare marker has two meanings; real child rows are not scalars | `TestPropertyDirectoryScalarContext` | Reverting scalar interpretation rejects the bare string, including when followed by subscriber inspector metadata. |
+| A settled plugin directory is rejected by open, probe and smoke | `TestDirectoryPageNavigation/{open,probe,smoke}` | With the strict predicate restored, open and smoke time out and probe rejects the settled page. |

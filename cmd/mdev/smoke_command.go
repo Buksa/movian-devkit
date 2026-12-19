@@ -230,9 +230,18 @@ func (r smokeRunner) request(ctx context.Context, method, path string, expected,
 	}
 	return b, err
 }
-func smokeValue(p property) any {
+func smokeValue(path string, p property) any {
 	if p.isDirectory() {
-		return float64(len(p.Children))
+		switch path {
+		case currentPagePath + "model/type", currentPagePath + "model/metadata/title":
+			// These properties are strings, not containers whose children count.
+			if p.hasScalar() {
+				return p.Value
+			}
+			return nil
+		default:
+			return float64(len(p.Children))
+		}
 	}
 	if !p.hasValue() {
 		return nil
@@ -301,7 +310,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 	case "sleep":
 		return "", runtimeSleep(ctx, time.Duration(*s.Seconds*float64(time.Second)))
 	case "open":
-		const base = "global/navigators/current/currentpage/"
+		const base = currentPagePath
 		prior, e := os.Stat(r.logPath)
 		if e != nil {
 			return "", e
@@ -331,9 +340,9 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 				load, le := r.c.prop(ctx, r.t.URL, base+"model/loading")
 				title, te := r.c.prop(ctx, r.t.URL, base+"model/metadata/title")
 				pop, pe := r.c.prop(ctx, r.t.URL, "global/popups")
-				ready := le == nil && (!load.hasValue() || load.Value == "0")
+				ready := le == nil && (!load.hasScalar() || load.Value == "0")
 				quiet := pe == nil && ((pop.isDirectory() && len(pop.Children) == 0) || pop.Value == "0" || (!pop.isDirectory() && !pop.hasValue()))
-				if ready && quiet && te == nil && title.hasValue() {
+				if ready && quiet && te == nil && title.hasScalar() {
 					old, _ := r.c.prop(ctx, r.t.URL, base+"url")
 					if old.Value == s.URL {
 						return "route, title and loading verified", nil
@@ -391,7 +400,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		for {
 			p, e := r.c.prop(wait, r.t.URL, s.Path)
 			if e == nil {
-				val := smokeValue(p)
+				val := smokeValue(s.Path, p)
 				match := false
 				switch {
 				case s.Absent != nil:

@@ -49,6 +49,15 @@ type property struct {
 func (p property) hasValue() bool    { return p.lines == 1 && definedScalar(p.Value) && !p.isDirectory() }
 func (p property) isDirectory() bool { return p.Value == "directory" }
 
+// A bare "directory" marker is identical on the wire to a string with
+// that value. Only a caller that knows it expects a scalar may interpret
+// it as text. Tree readers and identity witnesses keep the strict view.
+func (p property) hasScalar() bool {
+	return p.hasValue() || (p.isDirectory() && len(p.Children) == 0)
+}
+
+const currentPagePath = "global/navigators/current/currentpage/"
+
 func definedScalar(s string) bool {
 	switch strings.TrimSpace(s) {
 	case "", "(void)", "(zombie)", "(prop)", "(proxy)":
@@ -201,16 +210,16 @@ func (c client) probe(ctx context.Context, name string, t target) (probeResult, 
 		}
 		return c.prop(ctx, t.URL, path)
 	}
-	navURL, err := read("global/navigators/current/currentpage/url")
+	navURL, err := read(currentPagePath + "url")
 	if err != nil {
 		return out, err
 	}
-	navType, err := read("global/navigators/current/currentpage/model/type")
+	navType, err := read(currentPagePath + "model/type")
 	if err != nil {
 		return out, err
 	}
-	if !navURL.hasValue() || !looksLikeNavigationURL(navURL.Value) ||
-		!navType.hasValue() || !modelType.MatchString(navType.Value) {
+	if !navURL.hasScalar() || !looksLikeNavigationURL(navURL.Value) ||
+		!navType.hasScalar() || !modelType.MatchString(navType.Value) {
 		return out, errors.New("navigation properties are empty, void or not recognizable")
 	}
 	out.NavigationScheme, _, _ = strings.Cut(navURL.Value, ":")

@@ -68,7 +68,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.7)
+## Native port preview (0.2.0-dev.8)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does

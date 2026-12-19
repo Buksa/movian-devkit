@@ -165,7 +165,7 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		if e != nil || u.Scheme == "" || hasControl(raw) || len(raw) > 8192 {
 			return fail(errors.New("invalid destination URI"))
 		}
-		prefix := "global/navigators/current/currentpage/"
+		const prefix = currentPagePath
 		before, e := c.prop(ctx, t.URL, prefix+"url")
 		if e != nil {
 			return fail(e)
@@ -185,7 +185,7 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 				continue
 			}
 			typ, e := c.prop(ctx, t.URL, prefix+"model/type")
-			if e != nil || !typ.hasValue() {
+			if e != nil || !typ.hasScalar() {
 				continue
 			}
 			if typ.Value == "openerror" {
@@ -201,7 +201,7 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 				continue
 			}
 			titleValue := ""
-			if title.hasValue() {
+			if title.hasScalar() {
 				titleValue = title.Value
 			}
 			return encode(out, errs, map[string]any{"url": raw, "type": typ.Value, "title": titleValue})
