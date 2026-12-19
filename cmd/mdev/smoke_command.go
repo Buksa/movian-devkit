@@ -353,6 +353,13 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		if e != nil {
 			return "", e
 		}
+		var goPreviousURL string
+		if r.selection.session != "" && r.t.Runtime == "movian-go" {
+			p, err := r.c.prop(ctx, r.t.URL, base+"url")
+			if err == nil && p.hasScalar() && looksLikeNavigationURL(p.Value) {
+				goPreviousURL = p.Value
+			}
+		}
 		trace := regexp.MustCompile("(?m)navigator.*?Opening " + regexp.QuoteMeta(s.URL) + `[	 ]*$`)
 		if _, e := r.request(ctx, http.MethodGet, "/api/open?"+url.Values{"url": {s.URL}}.Encode(), 302, 0); e != nil {
 			return "", e
@@ -364,6 +371,15 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 			}
 			if trace.MatchString(delta) {
 				break
+			}
+			// Movian Go does not publish C's navigator trace. A verified
+			// owned Go session can substitute an observed URL transition,
+			// never the same page that was already current before dispatch.
+			if goPreviousURL != "" && goPreviousURL != s.URL {
+				p, err := r.c.prop(ctx, r.t.URL, base+"url")
+				if err == nil && p.hasScalar() && p.Value == s.URL {
+					break
+				}
 			}
 			if e := runtimeSleep(ctx, 100*time.Millisecond); e != nil {
 				return "", fmt.Errorf("fresh navigation trace not observed: %w", e)

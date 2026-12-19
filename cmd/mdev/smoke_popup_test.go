@@ -26,6 +26,8 @@ func TestSmokePopupLifecycle(t *testing.T) {
 		{"finished", 1, 0, "page reported ready"},
 		{"ambiguous", 1, 0, "cannot attribute"},
 		{"no-trace", 1, 0, "fresh navigation trace not observed"},
+		{"go-transition", 1, 1, ""},
+		{"go-same-page", 1, 0, "fresh navigation trace not observed"},
 		{"no-popup", 1, 0, "no attributable popup was observed"},
 		{"post-refused", 1, 1, "cannot cancel parked popup: HTTP 403"},
 		{"not-drained", 1, 1, "popup queue did not drain"},
@@ -44,7 +46,7 @@ func TestSmokePopupLifecycle(t *testing.T) {
 				switch req.URL.Path {
 				case "/api/open":
 					opened.Add(1)
-					if tc.name != "no-trace" {
+					if tc.name != "no-trace" && !strings.HasPrefix(tc.name, "go-") {
 						f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0600)
 						if err != nil {
 							t.Error(err)
@@ -65,7 +67,11 @@ func TestSmokePopupLifecycle(t *testing.T) {
 					}
 					w.WriteHeader(http.StatusFound)
 				case "/api/prop/" + currentPagePath + "url":
-					fixtureValue(w, "url", "popuptest:blocking")
+					if tc.name == "go-transition" && opened.Load() == 0 {
+						fixtureValue(w, "url", "page:home")
+					} else {
+						fixtureValue(w, "url", "popuptest:blocking")
+					}
 				case "/api/prop/" + currentPagePath + "model/type":
 					fixtureValue(w, "type", "(void)")
 				case "/api/prop/" + currentPagePath + "model/loading":
@@ -104,6 +110,10 @@ func TestSmokePopupLifecycle(t *testing.T) {
 			c := newClient()
 			defer c.CloseIdleConnections()
 			r := smokeRunner{c: c, t: target{URL: server.URL}, logPath: log}
+			if strings.HasPrefix(tc.name, "go-") {
+				r.t.Runtime = "movian-go"
+				r.selection.session = "dev"
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			if tc.wantError == "" {
 				// Keep waits that must succeed tolerant of loaded CI workers.
