@@ -136,15 +136,14 @@ func TestDev5NamedFixture(t *testing.T) {
 	if os.Getenv("MDEV_TEST_ATTACHED") != "1" {
 		return
 	}
-	var persistent, plugin string
+	var persistent string
 	var loaded []string
 	for i := 1; i+1 < len(os.Args); i++ {
 		switch os.Args[i] {
 		case "--persistent":
 			persistent = os.Args[i+1]
 		case "-p":
-			plugin = os.Args[i+1]
-			loaded = append(loaded, plugin)
+			loaded = append(loaded, os.Args[i+1])
 		}
 	}
 	var settings map[string]string
@@ -226,7 +225,9 @@ func TestDev5NamedFixture(t *testing.T) {
 				current = r.URL.Query().Get("url")
 			}
 		case "/api/input/action/ReloadData":
-			fmt.Println("plugins [INFO]: Reloaded dev plugin: file://" + plugin)
+			for _, plugin := range loaded {
+				fmt.Println("plugins [INFO]: Reloaded dev plugin: file://" + plugin)
+			}
 		case "/api/input/action/Back":
 		case "/api/screenshot/raw":
 			_ = png.Encode(w, image.NewRGBA(image.Rect(0, 0, 1, 1)))

@@ -464,6 +464,11 @@ rules and exit statuses.
   Passing cannot prove that imports, routes, API calls, or target-engine
   behavior work.
 
+Verified with the real pinned C analyzer: valid GLW and JS passed;
+an unterminated quote in a view or its include and invalid JS returned
+file/line diagnostics and exit 1. A JS file referring to an unresolved
+runtime API compiled without being executed. No Movian process was needed.
+
 ### Named preview
 
 The MIT-licensed viewpreview helper is embedded and extracted into each
