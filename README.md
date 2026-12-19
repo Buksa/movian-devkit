@@ -19,7 +19,7 @@ On Windows, build with `go build -o mdev.exe ./cmd/mdev`, copy the example with 
 | Command | What it does |
 | --- | --- |
 | `doctor --config FILE --target NAME` | Validates the selected configuration; no network request. |
-| `probe --config FILE --target NAME` | Checks two navigation properties for a Movian-shaped response; emits only navigation scheme and type, not the full URL. |
+| `probe --name NAME` or `probe --config FILE --target NAME` | Checks two navigation properties for a Movian-shaped response; emits only navigation scheme and type, not the full URL. |
 | `prop --config FILE --target NAME PATH` | Verifies compatibility and configured witnesses, then reads one scalar or directory in the `global/` tree. |
 | `legacy --config FILE --target NAME -- ARGS...` | Runs your explicitly configured executable with untouched arguments and standard streams. Runs in your current directory. |
 | `--version` | Prints the DevKit version. |
@@ -28,7 +28,7 @@ Successful native commands emit one JSON value on stdout. Errors go to stderr; e
 
 ## Targets and witnesses
 
-Use a version 1 registry and a target name on every command. Supported runtime labels are `movian6`, `m7` and `movian-go`. They describe your configuration, not a detected or attested runtime. A configured HTTP origin must be a literal IPv4 or IPv6 loopback address with an explicit port; the CLI does not follow redirects or use HTTP proxy settings. For a trusted remote target, establish your own authenticated tunnel to a loopback port and specify that local origin. Never expose Movian's control port to an untrusted network.
+When attaching to a runtime you did not launch with mdev, use a version 1 registry and an explicit target. Supported runtime labels are `movian6`, `m7` and `movian-go`. They describe your configuration, not a detected or attested runtime. A configured HTTP origin must be a literal IPv4 or IPv6 loopback address with an explicit port; the CLI does not follow redirects or use HTTP proxy settings. For a trusted remote target, establish your own authenticated tunnel to a loopback port and specify that local origin. Never expose Movian's control port to an untrusted network.
 
 Optional `expected_system_name` is an exact witness at `global/app/systemname`. It can be empty in a new Movian profile; in that case configure an appropriate `expected_properties` map instead.
 
@@ -68,7 +68,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.4)
+## Native port preview (0.2.0-dev.5)
 
 This branch extends the Go binary with native runtime control, diagnostics,
 STPP, GLW preview, smoke scenarios, SDK checks, and a language server. It does
@@ -80,19 +80,45 @@ preview, **not** a complete replacement for the old toolchain. See
 ### Named background sessions (Unix)
 
 ```sh
-mdev run --name plugin-dev --binary /checkout/movian/build.debug/movian -p /path/to/plugin page:home
-mdev session --name plugin-dev
-mdev stop --name plugin-dev
+export MOVIAN_CORE=/checkout/movian
+mdev run --name dev -p . page:home
+mdev probe --name dev
+mdev open --name dev settings:
+mdev shot --name dev
+mdev log --name dev --tail 40
+mdev reload --name dev
+mdev reload --name dev --js
+mdev stop --name dev
 ```
 
 The named supervisor runs independently of the shell and of the original
 `mdev run` process. If a caller is killed during startup, use
 `mdev stop --name NAME` to stop the owned instance, even before its HTTP
-port is known. Lookup reports the profile, log, control descriptor and
-detected port. Use a current port with loopback and an explicit target
-witness; `port:0` means unknown and startup does not prove UI readiness.
-Wait for `mdev probe --config FILE --target NAME` to pass before driving
-the UI; a cold start can need additional time.
+port is known. `mdev session --name NAME` reports the profile, log,
+control descriptor and detected port; `port:0` means unknown. Wait for
+`mdev probe --name NAME` before driving the UI; a cold start can need
+additional time.
+
+`open`, `key`, `shot`, `props`, `log`, `reload`, `watch`, `probe`,
+`preview`, `agent snapshot|watch|prop-debug`, and `smoke run` accept
+`--name NAME` **instead of** `--config FILE --target NAME`. `stpp`
+accepts the same selector. Session paths, not caller-supplied log
+paths, are used with `--name`. With no `--out`, a named shot saves a
+timestamped local image under the session directory; `--if-changed`
+uses a stable filename there. Preview still requires the helper plugin
+and respects its file ACL; smoke still requires `--allow-ui-actions`
+for scenarios that drive the UI.
+
+A session needs a live lease and proof that its loopback connection
+belongs to the launched runtime. Linux checks process birth and
+ownership of the accepted socket before sending HTTP or STPP bytes.
+Linux requires readable process/socket information in `/proc`. Other
+Unix builds seed a distinct System name in the isolated profile
+and verify it on the same connection before issuing a command. A
+runtime that cannot expose that name on a persistent HTTP connection
+is not supported by that fallback. Do not change the System name
+during such a session. Windows requires explicit targets. Restart
+sessions created with dev.4 or older before using the named selector.
 
 A second start is refused while the existing session holds its ownership
 lock. After shutdown the profile is reused unless you add `--wipe`.
@@ -113,6 +139,14 @@ PID read from its state files.
 The state is private per user and separate from Python mdev. An unnamed
 run is still foreground and can be stopped with its `--socket` descriptor.
 
+Launch executable precedence: explicit absolute `--binary`, then the
+optional absolute `binary` in the target selected by `--target NAME`
+(registry `--config FILE`, default `mdev.json`), then
+`CORE/build.debug/movian`. The C core resolves as for `mdev core`:
+`--core DIR`, `MOVIAN_CORE`, then the SDK setting. A standalone Go
+target can provide its executable in the registry without providing
+a C core.
+
 A C binary at `CORE/build.*/movian` (including `build.linux` and
 `build.debug`) runs in the verified checkout. If its surrounding checkout
 does not validate, mdev checks `MOVIAN_CORE` or the SDK core setting and
@@ -124,3 +158,27 @@ named it `movian` in a `build.*` directory, pass `--core none` explicitly.
 Do not use that override for a C build that needs its checkout resources. The Go CLI is the intended common tool for both engines;
 the SDK remains the plugin documentation and authoring layer. The old Python
 implementation is frozen; still-missing parity is tracked in PYTHON-PORT.md.
+
+### Verified reloads
+
+`reload --js --name NAME` uses the session's dev plugin directories
+from `run -p`. `watch --name NAME --js --dir DIR` performs the same
+check after each JavaScript or manifest change. Only lines appended
+after dispatch count. JSON reports `reloaded`, `failed` (including
+the error line), or `timeout` per plugin, and exits nonzero unless all
+reload. C and Movian Go log spellings are recognized. **Movian Go 8.4.6
+does not run its dev-plugin reloader on `ReloadData`**: it refreshes
+the current page, so this version reports plugin timeouts instead of
+false success. Plain `reload` and view-only watch send `ReloadUI` and
+check for new GLW errors; the runtime does not emit per-plugin results
+for that action. The default observation window is 2s (`--settle` to
+override). This is log evidence, not a request ID; avoid concurrent
+reloads of the same instance when attributing the result.
+
+For `--config FILE --target NAME`, verified reloads require
+`--log-file FILE`, plus repeatable `--plugin DIR` for JS. The target
+selector and existing witnessed runtime controls are otherwise unchanged.
+
+`types --dts` and `viewdoc --metadata/--refs` use the core's generated
+files at runtime or explicit paths. No build-machine artifact path is
+a compiled-in default.

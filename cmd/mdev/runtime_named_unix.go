@@ -22,15 +22,18 @@ import (
 )
 
 type runtimeNamedState struct {
-	Name      string `json:"name"`
-	Profile   string `json:"profile"`
-	Log       string `json:"log"`
-	Socket    string `json:"socket"`
-	Port      int    `json:"port"`
-	PID       int    `json:"pid,omitempty"`
-	Started   bool   `json:"started"`
-	Ready     bool   `json:"ready_verified"`
-	LeaseHeld bool   `json:"lease_held"`
+	ProcStart string   `json:"process_start,omitempty"`
+	Witness   string   `json:"witness,omitempty"`
+	Plugins   []string `json:"plugins,omitempty"`
+	Name      string   `json:"name"`
+	Profile   string   `json:"profile"`
+	Log       string   `json:"log"`
+	Socket    string   `json:"socket"`
+	Port      int      `json:"port"`
+	PID       int      `json:"pid,omitempty"`
+	Started   bool     `json:"started"`
+	Ready     bool     `json:"ready_verified"`
+	LeaseHeld bool     `json:"lease_held"`
 }
 
 func runtimePrivateDir(dir string) error {
@@ -126,16 +129,22 @@ func runtimeNamedAtomic(dir, name string, data []byte) error {
 	}
 	return os.Rename(f.Name(), filepath.Join(dir, name))
 }
+
+const namedStateLimit = 256 << 10
+
 func runtimeNamedSave(dir string, state runtimeNamedState) error {
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
+	if len(raw) > namedStateLimit {
+		return errors.New("named session descriptor is too large")
+	}
 	return runtimeNamedAtomic(dir, "session.json", raw)
 }
 func runtimeNamedRead(dir string) (runtimeNamedState, error) {
 	var state runtimeNamedState
-	raw, err := runtimeReadBounded(filepath.Join(dir, "session.json"), 8192)
+	raw, err := runtimeReadBounded(filepath.Join(dir, "session.json"), namedStateLimit)
 	if err != nil {
 		return state, err
 	}
@@ -153,6 +162,7 @@ func runtimeNamedLookup(name string) (runtimeNamedState, error) {
 		return state, err
 	}
 	// A persisted receipt describes startup, not current ownership.
+	state.Witness, state.ProcStart = "", "" // public receipts omit private witness data
 	state.LeaseHeld, err = runtimeNamedLeaseHeld(dir)
 	return state, err
 }

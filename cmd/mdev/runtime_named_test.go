@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ while :; do :; done
 	}
 	lookup, err := run("session", "--name", "pluginQA")
 	var found runtimeNamedState
-	if err != nil || json.Unmarshal(lookup, &found) != nil || found != s {
+	if err != nil || json.Unmarshal(lookup, &found) != nil || !reflect.DeepEqual(found, s) {
 		t.Fatalf("lookup: %s %v", lookup, err)
 	}
 	dup, err := run("run", "--name", "pluginQA", "--binary", fixture)

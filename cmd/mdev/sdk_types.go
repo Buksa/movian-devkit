@@ -151,7 +151,7 @@ func sdkCheckTypes(ctx context.Context, dts string, verbose bool, out io.Writer)
 func sdkTypes(ctx context.Context, args []string, out, errOut io.Writer) int {
 	f := flag.NewFlagSet("types", flag.ContinueOnError)
 	f.SetOutput(errOut)
-	src := f.String("dts", coreArtifactDefault("movian-api.d.ts"), "source declaration file")
+	src := f.String("dts", "", "source declaration file (default: generated/movian-api.d.ts in configured core)")
 	dest := f.String("out", filepath.Join("types", "movian-api.d.ts"), "destination path")
 	copyMode := f.Bool("copy", false, "copy rather than create a symbolic link")
 	noVerify := f.Bool("no-verify", false, "do not check with TypeScript")
@@ -160,6 +160,9 @@ func sdkTypes(ctx context.Context, args []string, out, errOut io.Writer) int {
 			return 0
 		}
 		return 2
+	}
+	if *src == "" {
+		*src = coreArtifactDefault("movian-api.d.ts")
 	}
 	if *src == "" || f.NArg() != 0 {
 		fmt.Fprintln(errOut, "mdev types: --dts or MOVIAN_CORE is required")

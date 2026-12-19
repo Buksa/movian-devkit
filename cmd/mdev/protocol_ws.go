@@ -26,14 +26,17 @@ type protocolWS struct {
 	r *bufio.Reader
 }
 
-func protocolConnect(ctx context.Context, host, port string) (*protocolWS, error) {
+func protocolConnect(ctx context.Context, host, port string, dial func(context.Context, string, string) (net.Conn, error)) (*protocolWS, error) {
 	addr, e := netip.ParseAddr(host)
 	n, pe := strconv.Atoi(port)
 	if e != nil || addr.Zone() != "" || !addr.Unmap().IsLoopback() || pe != nil || n < 1 || n > 65535 {
 		return nil, fmt.Errorf("STPP requires literal loopback and valid port")
 	}
 	destination := net.JoinHostPort(host, port)
-	c, e := (&net.Dialer{}).DialContext(ctx, "tcp", destination)
+	if dial == nil {
+		dial = (&net.Dialer{}).DialContext
+	}
+	c, e := dial(ctx, "tcp", destination)
 	if e != nil {
 		return nil, e
 	}
@@ -128,8 +131,8 @@ func protocolSTPP(ctx context.Context, args []string, out, errOut io.Writer) int
 	host := f.String("host", "127.0.0.1", "literal loopback IP")
 	port := f.String("port", "", "port")
 	base := f.String("base-url", "", "HTTP loopback origin (read-only compatibility)")
-	config := f.String("config", "", "target registry; required for --set")
-	targetName := f.String("target", "", "named target; required for --set")
+	var selection attachOptions
+	selection.flags(f, true)
 	duration := f.Float64("timeout", 5, "connection timeout in seconds")
 	seconds := f.Float64("seconds", 0, "stream for this many seconds")
 	hello := f.Bool("binary-hello", false, "send STPP v3 hello")
@@ -144,19 +147,31 @@ func protocolSTPP(ctx context.Context, args []string, out, errOut io.Writer) int
 		}
 		return 2
 	}
+	if e := namedSelectorConflict(f, "host", "port", "base-url"); e != nil {
+		return fail(2, e)
+	}
+	var named attachedTarget
 	var configured target
-	if *base != "" || *config != "" || *targetName != "" || len(sets) > 0 {
+	if selection.session != "" {
+		var e error
+		named, e = selection.resolve(ctx)
+		if e != nil {
+			return fail(2, e)
+		}
+		u, _ := url.Parse(named.URL)
+		*host, *port = u.Hostname(), u.Port()
+	} else if *base != "" || selection.config != "" || selection.target != "" || len(sets) > 0 {
 		var rawAddress bool
 		f.Visit(func(flag *flag.Flag) {
 			if flag.Name == "host" || flag.Name == "port" {
 				rawAddress = true
 			}
 		})
-		if rawAddress && (*config != "" || *targetName != "" || *base != "" || len(sets) > 0) {
+		if rawAddress && (selection.config != "" || selection.target != "" || *base != "" || len(sets) > 0) {
 			return fail(2, "choose either a named target or a raw read-only address")
 		}
 		var e error
-		configured, e = protocolSelectTarget(*config, *targetName, *base, len(sets) > 0)
+		configured, e = protocolSelectTarget(selection.config, selection.target, *base, len(sets) > 0)
 		if e != nil {
 			return fail(2, e)
 		}
@@ -213,14 +228,14 @@ func protocolSTPP(ctx context.Context, args []string, out, errOut io.Writer) int
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, protocolDuration(*duration))
 	defer cancel()
-	if len(sets) > 0 {
+	if len(sets) > 0 && selection.session == "" {
 		c := newClient()
 		defer c.CloseIdleConnections()
-		if _, e := c.probe(ctx, *targetName, configured); e != nil {
+		if _, e := c.probe(ctx, selection.target, configured); e != nil {
 			return fail(1, e)
 		}
 	}
-	w, e := protocolConnect(ctx, *host, *port)
+	w, e := protocolConnect(ctx, *host, *port, named.dial)
 	if e != nil {
 		return fail(1, e)
 	}

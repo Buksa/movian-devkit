@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -23,8 +24,8 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 	name := args[0]
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(errs)
-	cfg := f.String("config", "", "target config")
-	targetName := f.String("target", "", "configured target")
+	var selection attachOptions
+	selection.flags(f, true)
 	timeout := f.Duration("timeout", 20*time.Second, "total operation deadline")
 	output := f.String("out", "", "explicit local screenshot output path")
 	changed := f.Bool("if-changed", false, "compare screenshot against existing output")
@@ -33,6 +34,9 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 	tail := f.Int("tail", 0, "last N lines")
 	errorsOnly := f.Bool("errors", false, "show error lines only")
 	js := f.Bool("js", false, "reload plugin data")
+	settle := f.Duration("settle", 2*time.Second, "fresh log observation window for reload")
+	var reloadPlugins protocolList
+	f.Var(&reloadPlugins, "plugin", "dev plugin directory to verify (repeatable)")
 	f.Bool("json", false, "emit JSON (the default)")
 	if e := f.Parse(args[1:]); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
@@ -61,6 +65,33 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		if f.NArg() != 0 {
 			return 2
 		}
+	}
+	if e := namedSelectorConflict(f, "log-file", "plugin"); e != nil {
+		return fail(e)
+	}
+	ctx, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	var t attachedTarget
+	var e error
+	if name != "log" || selection.session != "" {
+		t, e = selection.resolve(ctx)
+		if e != nil {
+			return fail(e)
+		}
+	}
+	c := t.client()
+	defer c.CloseIdleConnections()
+	if name != "log" || selection.session != "" {
+		if t.URL == "" || !t.hasWitness() {
+			return fail(errors.New("runtime commands require URL and a matching target witness"))
+		}
+		if _, e = c.probe(ctx, t.Name, t.target); e != nil {
+			return fail(e)
+		}
+	}
+	if selection.session != "" {
+		*logPath = t.Log
+		reloadPlugins = t.Plugins
 	}
 	if name == "log" {
 		if *logPath == "" || f.NArg() != 0 {
@@ -97,33 +128,15 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 	if name != "key" && name != "open" && name != "shot" && name != "props" && name != "reload" {
 		return fail(errors.New("unsupported runtime command"))
 	}
-	t, e := loadTarget(*cfg, *targetName)
-	if e != nil {
-		return fail(e)
-	}
-	if t.URL == "" || !t.hasWitness() {
-		return fail(errors.New("runtime commands require URL and a matching target witness"))
-	}
-	ctx, cancel := context.WithTimeout(ctx, *timeout)
-	defer cancel()
-	c := newClient()
-	defer c.CloseIdleConnections()
-	if _, e = c.probe(ctx, *targetName, t); e != nil {
-		return fail(e)
-	}
 	switch name {
-	case "key", "reload":
-		actions := f.Args()
-		if name == "reload" {
-			if f.NArg() != 0 {
-				return 2
-			}
-			if *js {
-				actions = []string{"ReloadData"}
-			} else {
-				actions = []string{"ReloadUI"}
-			}
+	case "reload":
+		action := "ReloadUI"
+		if *js {
+			action = "ReloadData"
 		}
+		return runtimeReload(ctx, c, t.target, *logPath, action, reloadPlugins, *settle, out, errs)
+	case "key":
+		actions := f.Args()
 		if len(actions) == 0 || len(actions) > 32 {
 			return 2
 		}
@@ -194,12 +207,19 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 			return encode(out, errs, map[string]any{"url": raw, "type": typ.Value, "title": titleValue})
 		}
 	case "shot":
-		if f.NArg() != 0 || *output == "" {
+		if f.NArg() != 0 || (*output == "" && selection.session == "") {
 			return fail(errors.New("shot requires --out PATH"))
 		}
 		blob, fmtName, _, e := runtimeCapture(ctx, c, t.URL)
 		if e != nil {
 			return fail(e)
+		}
+		if *output == "" {
+			file := "shot-" + time.Now().UTC().Format("20060102T150405.000000000Z")
+			if *changed {
+				file = "shot"
+			}
+			*output = filepath.Join(filepath.Dir(t.Log), file+"."+fmtName)
 		}
 		hash := fmt.Sprintf("%x", sha256.Sum256(blob))
 		unchanged, e := runtimeWriteCapture(*output, blob, *changed)

@@ -80,7 +80,11 @@ func TestRuntimeAttachOperations(t *testing.T) {
 	invoke(0, "open", "page:second")
 	invoke(1, "open", "page:second")
 	invoke(0, "key", "Down")
-	invoke(0, "reload")
+	logPath := filepath.Join(t.TempDir(), "runtime.log")
+	if err := os.WriteFile(logPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	invoke(0, "reload", "--log-file", logPath, "--settle", "5ms")
 	invoke(0, "props", strings.TrimPrefix(navTypePath, "/api/prop/"))
 	dest := filepath.Join(t.TempDir(), "frame.png")
 	invoke(0, "shot", "--out", dest)

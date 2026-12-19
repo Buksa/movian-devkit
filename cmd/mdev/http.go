@@ -189,7 +189,9 @@ func (c client) probe(ctx context.Context, name string, t target) (probeResult, 
 		}
 		observed[path] = p
 	}
-	if len(keys) != 0 {
+	if _, named := c.Transport.(attachedTransport); named {
+		out.Identity = "named_session_witness_matched"
+	} else if len(keys) != 0 {
 		out.Identity = "configured_witnesses_matched"
 	}
 	read := func(path string) (property, error) {

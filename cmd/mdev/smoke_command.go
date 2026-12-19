@@ -201,10 +201,11 @@ func smokeDefinitions(dirs []string) ([]smokeDef, error) {
 }
 
 type smokeRunner struct {
-	c                              client
-	t                              target
-	logPath, outDir                string
-	config, targetName, definition string
+	c               client
+	t               target
+	logPath, outDir string
+	selection       attachOptions
+	definition      string
 }
 
 func (r smokeRunner) request(ctx context.Context, method, path string, expected, max int) ([]byte, error) {
@@ -345,8 +346,11 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		}
 	case "preview":
 		var out, diagnostic bytes.Buffer
-		a := []string{"preview", "--config", r.config, "--target", r.targetName,
-			"--log-file", r.logPath, "--fixture", smokeAsset(r.definition, s.Fixture), smokeAsset(r.definition, s.View)}
+		a := append([]string{"preview"}, r.selection.args()...)
+		if r.selection.session == "" {
+			a = append(a, "--log-file", r.logPath)
+		}
+		a = append(a, "--fixture", smokeAsset(r.definition, s.Fixture), smokeAsset(r.definition, s.View))
 		if code := runRuntimeViews(ctx, a, &out, &diagnostic); code != 0 {
 			return "", fmt.Errorf("preview exited %d: %s", code, strings.TrimSpace(diagnostic.String()))
 		}
@@ -428,7 +432,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	fail := func(code int, e error) (int, bool) { fmt.Fprintln(stderr, "mdev smoke:", e); return code, true }
 	if len(args) < 2 || args[1] == "--help" || args[1] == "-h" {
-		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all --config FILE --target NAME [--allow-ui-actions] [--log-file FILE] [--out-dir DIR] [--json]")
+		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--allow-ui-actions] [--log-file FILE] [--out-dir DIR] [--json]")
 		if len(args) < 2 {
 			return 2, true
 		}
@@ -443,7 +447,8 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	jsonOut := fs.Bool("json", false, "JSON output")
 	dir := fs.String("dir", "", "extra smoke directory")
 	var name string
-	var config, targetName, logPath, outDir *string
+	var selection attachOptions
+	var logPath, outDir *string
 	var allow *bool
 	parse := args[2:]
 	if cmd == "run" {
@@ -451,8 +456,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			name = parse[0]
 			parse = parse[1:]
 		}
-		config = fs.String("config", "", "target config")
-		targetName = fs.String("target", "", "target name")
+		selection.flags(fs, true)
 		logPath = fs.String("log-file", "", "local runtime log")
 		outDir = fs.String("out-dir", "", "existing directory for PNGs")
 		allow = fs.Bool("allow-ui-actions", false, "allow UI changes on the explicitly configured test instance")
@@ -487,15 +491,22 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		return 0, true
 	}
-	if name == "" || *config == "" || *targetName == "" {
-		return fail(2, errors.New("run requires NAME|all, --config and --target"))
+	if name == "" {
+		return fail(2, errors.New("run requires a scenario name or all"))
 	}
-	t, e := loadTarget(*config, *targetName)
+	if e := namedSelectorConflict(fs, "log-file"); e != nil {
+		return fail(2, e)
+	}
+	t, e := selection.resolve(ctx)
 	if e != nil {
 		return fail(2, e)
 	}
 	if t.URL == "" || !t.hasWitness() {
 		return fail(2, errors.New("run requires a loopback target with configured witnesses"))
+	}
+	if selection.session != "" {
+		*logPath = t.Log
+		ctx = t.pin(ctx)
 	}
 	var selected []smokeDef
 	for _, d := range defs {
@@ -542,15 +553,15 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			}
 		}
 	}
-	c := newClient()
+	c := t.client()
 	defer c.CloseIdleConnections()
 	ready, cancel := context.WithTimeout(ctx, 5*time.Second)
-	_, e = c.probe(ready, *targetName, t)
+	_, e = c.probe(ready, t.Name, t.target)
 	cancel()
 	if e != nil {
 		return fail(2, e)
 	}
-	r := smokeRunner{c: c, t: t, logPath: *logPath, outDir: *outDir, config: *config, targetName: *targetName}
+	r := smokeRunner{c: c, t: t.target, logPath: *logPath, outDir: *outDir, selection: selection}
 	results := []smokeResult{}
 	exit := 0
 outer:

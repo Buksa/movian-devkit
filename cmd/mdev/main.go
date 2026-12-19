@@ -14,12 +14,12 @@ import (
 	"time"
 )
 
-const version = "0.2.0-dev.4"
+const version = "0.2.0-dev.5"
 
 const usage = `mdev ` + version + `
 Usage:
   mdev doctor --config FILE --target NAME
-  mdev probe --config FILE --target NAME
+  mdev probe (--name NAME | --config FILE --target NAME)
   mdev prop --config FILE --target NAME [--allow-unverified] global/PATH
   mdev legacy --config FILE --target NAME -- [ARG...]
   mdev core [--core DIR]
@@ -31,7 +31,7 @@ Usage:
   mdev x11 key|move|drag|wheel [options]
   mdev --version
 
-Runtime controls and protocol writes require named targets. doctor validates
+Runtime controls use an owned --name session or an explicit configured target. doctor validates
 configuration without connecting; probe checks read-only HTTP properties.
 prop requires a configured property witness unless --allow-unverified is
 explicitly supplied. Use -h for command options.
@@ -87,8 +87,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	cmd := args[0]
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	cfg := fs.String("config", "", "path to the versioned JSON registry")
-	name := fs.String("target", "", "explicit target name")
+	var selection attachOptions
+	selection.flags(fs, cmd == "probe")
 	timeout := 5 * time.Second
 	unverified := false
 	if cmd == "probe" || cmd == "prop" {
@@ -112,8 +112,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return 2
 	}
-	if *cfg == "" || *name == "" {
-		return usageError(errors.New("--config and --target are required"))
+	if err := namedSelectorConflict(fs); err != nil {
+		return usageError(err)
 	}
 	if timeout <= 0 || timeout > 30*time.Second {
 		return usageError(errors.New("--timeout must be greater than 0 and no more than 30s"))
@@ -128,7 +128,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if cmd == "legacy" && delegateArgs == nil {
 		return usageError(errors.New("legacy requires -- before delegated arguments"))
 	}
-	t, err := loadTarget(*cfg, *name)
+	t, err := selection.resolve(ctx)
 	if err != nil {
 		return usageError(err)
 	}
@@ -168,7 +168,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	if cmd == "doctor" {
 		return encode(stdout, stderr, map[string]any{
-			"target": *name, "runtime": t.Runtime, "configured_url": t.URL,
+			"target": t.Name, "runtime": t.Runtime, "configured_url": t.URL,
 			"property_witness_configured": t.hasWitness(),
 			"legacy_configured":           t.LegacyExecutable != "",
 			"native_http_candidate":       t.URL != "",
@@ -183,9 +183,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := newClient()
+	c := t.client()
 	defer c.CloseIdleConnections()
-	status, err := c.probe(ctx, *name, t)
+	status, err := c.probe(ctx, t.Name, t.target)
 	if err != nil {
 		return fail(err)
 	}

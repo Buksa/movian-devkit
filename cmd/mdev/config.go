@@ -27,6 +27,7 @@ type registry struct {
 }
 
 type target struct {
+	Binary             string            `json:"binary,omitempty"`
 	Runtime            string            `json:"runtime"`
 	URL                string            `json:"url,omitempty"`
 	ExpectedProperties map[string]string `json:"expected_properties,omitempty"`
@@ -149,7 +150,7 @@ func validateObject(d *json.Decoder, layer int) error {
 				if err := validateObject(d, 3); err != nil {
 					return fmt.Errorf("expected_properties: %w", err)
 				}
-			case "runtime", "url", "expected_system_name", "legacy_executable":
+			case "runtime", "url", "expected_system_name", "legacy_executable", "binary":
 				token, err := d.Token()
 				if err != nil {
 					return err
@@ -196,8 +197,11 @@ func (t *target) validate() error {
 	default:
 		return errors.New("runtime must be movian6, m7 or movian-go")
 	}
-	if t.URL == "" && t.LegacyExecutable == "" {
-		return errors.New("url or legacy_executable is required")
+	if t.URL == "" && t.LegacyExecutable == "" && t.Binary == "" {
+		return errors.New("url, legacy_executable or binary is required")
+	}
+	if t.Binary != "" && (!filepath.IsAbs(t.Binary) || hasControl(t.Binary)) {
+		return errors.New("binary must be an absolute path without control characters")
 	}
 	if t.LegacyExecutable != "" && (!filepath.IsAbs(t.LegacyExecutable) || hasControl(t.LegacyExecutable)) {
 		return errors.New("legacy_executable must be an absolute path without control characters")

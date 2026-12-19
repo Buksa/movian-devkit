@@ -21,10 +21,13 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 	cmd := args[0]
 	f := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	f.SetOutput(errs)
-	cfg := f.String("config", "", "target registry")
-	name := f.String("target", "", "target name")
+	var selection attachOptions
+	selection.flags(f, true)
 	dir := f.String("dir", ".", "directory to watch")
 	js := f.Bool("js", false, "watch plugin JS and manifest too")
+	settle := f.Duration("settle", 2*time.Second, "fresh log observation window for reload")
+	var reloadPlugins protocolList
+	f.Var(&reloadPlugins, "plugin", "dev plugin directory to verify (repeatable)")
 	fixture := f.String("fixture", "", "preview fixture JSON")
 	log := f.String("log-file", "", "local Movian log")
 	shot := f.Bool("shot", false, "save a local screenshot")
@@ -36,22 +39,30 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		}
 		return 2
 	}
-	if (cmd == "watch" && f.NArg() != 0) || (cmd == "preview" && (f.NArg() != 1 || *log == "" || (*shot && *dest == ""))) {
+	if e := namedSelectorConflict(f, "log-file", "plugin"); e != nil {
+		return fail(e)
+	}
+	if (cmd == "watch" && f.NArg() != 0) || (cmd == "preview" && (f.NArg() != 1 || (*log == "" && selection.session == "") || (*shot && *dest == ""))) {
 		return 2
 	}
-	t, e := loadTarget(*cfg, *name)
+	t, e := selection.resolve(ctx)
 	if e != nil {
 		return fail(e)
 	}
 	if t.URL == "" || !t.hasWitness() {
 		return fail(errors.New("runtime views require URL and matching stable target witness"))
 	}
-	c := newClient()
+	if selection.session != "" {
+		*log = t.Log
+		reloadPlugins = t.Plugins
+		ctx = t.pin(ctx)
+	}
+	c := t.client()
 	defer c.CloseIdleConnections()
 	check := func() error {
 		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		_, e := c.probe(bounded, *name, t)
+		_, e := c.probe(bounded, t.Name, t.target)
 		return e
 	}
 	action := func(a string) error {
@@ -64,6 +75,17 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		return e
 	}
 	if cmd == "watch" {
+		if *log == "" || (*js && len(reloadPlugins) == 0) {
+			return fail(errors.New("watch requires a log; JS watch also requires dev plugin directories"))
+		}
+		reload := func(a string) int {
+			if err := check(); err != nil {
+				return fail(err)
+			}
+			bounded, cancel := context.WithTimeout(ctx, 35*time.Second)
+			defer cancel()
+			return runtimeReload(bounded, c, t.target, *log, a, reloadPlugins, *settle, out, errs)
+		}
 		root, e := filepath.Abs(*dir)
 		if e != nil {
 			return fail(e)
@@ -102,16 +124,14 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 				}
 			}
 			if data {
-				if e = action("ReloadData"); e != nil {
-					return fail(e)
+				if rc := reload("ReloadData"); rc != 0 {
+					return rc
 				}
-				encode(out, errs, map[string]any{"sent": "ReloadData", "verified_delivery": false})
 			}
 			if view {
-				if e = action("ReloadUI"); e != nil {
-					return fail(e)
+				if rc := reload("ReloadUI"); rc != 0 {
+					return rc
 				}
-				encode(out, errs, map[string]any{"sent": "ReloadUI", "verified_delivery": false})
 			}
 			initial = next
 		}
@@ -151,7 +171,7 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		return fail(e)
 	}
 	var routeResult strings.Builder
-	if rc := runRuntime(ctx, []string{"open", "--config", *cfg, "--target", *name, route}, &routeResult, errs); rc != 0 {
+	if rc := runRuntime(ctx, append(append([]string{"open"}, selection.args()...), route), &routeResult, errs); rc != 0 {
 		return rc
 	}
 	if e = runtimeSleep(ctx, 1500*time.Millisecond); e != nil {
@@ -184,7 +204,7 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		return fail(errors.New("active page did not expose the expected GLW view"))
 	}
 	if *shot {
-		return runRuntime(ctx, []string{"shot", "--config", *cfg, "--target", *name, "--out", *dest}, out, errs)
+		return runRuntime(ctx, append(append([]string{"shot"}, selection.args()...), "--out", *dest), out, errs)
 	}
 	_, e = io.WriteString(out, routeResult.String())
 	if e != nil {

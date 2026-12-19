@@ -105,8 +105,8 @@ func sdkDocNames(path, heading string, col int) (map[string]bool, error) {
 func sdkViewdoc(args []string, out, errOut io.Writer) int {
 	f := flag.NewFlagSet("viewdoc", flag.ContinueOnError)
 	f.SetOutput(errOut)
-	path := f.String("metadata", coreArtifactDefault("movian-metadata.json"), "generated metadata file")
-	refs := f.String("refs", sdkPath("MOVIAN_SDK_ROOT", "plugins", "movian", "skills", "view", "references"), "SDK reference directory")
+	path := f.String("metadata", "", "generated metadata file (default: generated/movian-metadata.json in configured core)")
+	refs := f.String("refs", "", "SDK reference directory (default: relative to MOVIAN_SDK_ROOT)")
 	check := f.Bool("check", false, "compare names against the reference tables")
 	asJSON := f.Bool("json", false, "emit JSON")
 	if err := f.Parse(args); err != nil {
@@ -116,6 +116,12 @@ func sdkViewdoc(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 	bad := func(err error) int { fmt.Fprintln(errOut, "mdev viewdoc:", err); return 2 }
+	if *path == "" {
+		*path = coreArtifactDefault("movian-metadata.json")
+	}
+	if *check && *refs == "" {
+		*refs = sdkPath("MOVIAN_SDK_ROOT", "plugins", "movian", "skills", "view", "references")
+	}
 	if *path == "" || (*check && *refs == "") || f.NArg() != 0 {
 		return bad(errors.New("--metadata is required; --check also requires --refs (or configure MOVIAN_CORE and MOVIAN_SDK_ROOT)"))
 	}

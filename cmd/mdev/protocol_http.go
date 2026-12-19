@@ -51,8 +51,8 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 	f := flag.NewFlagSet(scope+" "+verb, flag.ContinueOnError)
 	f.SetOutput(stderr)
 	base := f.String("base-url", "", "literal loopback HTTP(S) origin; read-only options only")
-	config := f.String("config", "", "target registry; required for mutations")
-	targetName := f.String("target", "", "named target; required for mutations")
+	var selection attachOptions
+	selection.flags(f, scope == "agent")
 	timeout := f.Float64("timeout", 5, "total HTTP deadline in seconds")
 	output := f.String("output", "", "write private JSON to a new file")
 	shot := f.String("screenshot", "", "save a new local image via raw endpoint")
@@ -77,7 +77,21 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 		return fail(2, "option out of range")
 	}
 	mutates := *gc || verb == "prop-debug"
-	t, e := protocolSelectTarget(*config, *targetName, *base, mutates)
+	if e := namedSelectorConflict(f, "base-url", "log"); e != nil {
+		return fail(2, e)
+	}
+	var t attachedTarget
+	var e error
+	if selection.session != "" {
+		t, e = selection.resolve(ctx)
+		if e == nil {
+			*log = t.Log
+			ctx = t.pin(ctx)
+		}
+	} else {
+		t.target, e = protocolSelectTarget(selection.config, selection.target, *base, mutates)
+		t.Name = selection.target
+	}
 	if e != nil {
 		return fail(2, e)
 	}
@@ -87,10 +101,10 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 	}
 	ctx, cancel := context.WithTimeout(ctx, protocolDuration(*timeout))
 	defer cancel()
-	c := newClient()
+	c := t.client()
 	defer c.CloseIdleConnections()
-	if mutates {
-		if _, e := c.probe(ctx, *targetName, t); e != nil {
+	if mutates || selection.session != "" {
+		if _, e := c.probe(ctx, t.Name, t.target); e != nil {
 			return fail(1, e)
 		}
 	}
@@ -167,7 +181,7 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 			}
 		}
 		if *gc {
-			if _, e := c.probe(ctx, *targetName, t); e != nil {
+			if _, e := c.probe(ctx, t.Name, t.target); e != nil {
 				return fail(1, e)
 			}
 			if _, e := read("GET", "/api/ecmascript/gc", "", 128<<10); e != nil {
@@ -196,7 +210,11 @@ func runProtocolCommand(ctx context.Context, args []string, stdout, stderr io.Wr
 		if *stpp || *full {
 			u, _ := url.Parse(t.URL)
 			var b bytes.Buffer
-			code := protocolSTPP(ctx, []string{"--host", u.Hostname(), "--port", u.Port(), "--binary-hello"}, &b, &b)
+			args := []string{"--host", u.Hostname(), "--port", u.Port(), "--binary-hello"}
+			if selection.session != "" {
+				args = []string{"--name", selection.session, "--binary-hello"}
+			}
+			code := protocolSTPP(ctx, args, &b, &b)
 			m["stpp"] = map[string]any{"exit_code": code, "result": strings.TrimSpace(b.String())}
 		}
 		if *log != "" {

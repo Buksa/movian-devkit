@@ -15,7 +15,7 @@ automation off the old tool just because the Go command has the same name.
 | SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor` | Exact SDK doctor outcomes, built checkout gates, bindir/reachability, freshness details and editor checks differ. |
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc` | Verify Windows launchers/symlinks and test more doc drift cases; TypeScript compiler stays external. |
 | Runtime ownership | Unix foreground and named detached sessions, lookup, token-based stop, profile reuse and wipe | UI readiness, recovery from a forcibly killed supervisor while its child is still alive, descendant cleanup and Windows support. |
-| Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Reload needs exact plugin generation checks. Preview requires the JS helper already loaded; no implicit install. |
+| Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Verified reload uses the C/Go log delta, not an action correlation ID. Preview requires the JS helper already loaded; no implicit install. |
 | GLW | `preview --config FILE --target NAME --log-file FILE --fixture JSON FILE.view` | Verify with actual runtime(s), including missing/invalid view and the widget/scene state. Check remote shared-path behavior before claiming support. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
 | Smoke | `smoke list`, attached `smoke run` including preview | Auto-start and plugin lifecycle, popup parked-route teardown, JS reload assertions, native GDB wedge collection. |
@@ -215,3 +215,40 @@ corresponding behavior disabled in a scratch copy.
 The supplied dev.3 live report exercises C Movian 5.0.1107.g6a1b1; the
 dev.4 release was checked with compiled entry-point fixtures, not with
 that exact engine binary. Startup still does not attest UI readiness.
+
+## Changes (0.2.0-dev.5)
+
+- SDK entry points can drive a lease-held session by name without a
+  temporary registry. Linux validates the accepted socket and original
+  process birth. Other Unix runtimes must echo the per-launch System
+  name on the exact connection; preflight on one socket cannot authorize
+  a different socket. A foreign endpoint never receives a control
+  request. Both HTTP and STPP paths keep the selected generation fixed.
+- Launch can use a binary from the selected registry target or the
+  resolved C debug build; explicit `--binary` wins. Types and viewdoc
+  resolve missing artifact arguments from the core at runtime; their
+  help output has no machine-specific path defaults.
+- JavaScript reload and watch require a result from every targeted
+  plugin in fresh logs. C compile errors override success for the same
+  plugin; missing results are timeouts. Movian Go log syntax is
+  recognized, but tested stock 8.4.6 routes `ReloadData` to navigation
+  without reloading the plugin; it correctly times out. UI reload
+  watches for fresh GLW errors, not per-plugin completion.
+
+| Regression | Green check | Red check |
+| --- | --- | --- |
+| Named attachment, selector conflicts, reused port, expired lease, and generation rotation | `TestDev5NamedAttachedCLI` | Baseline launch/attach cannot supply a named witness; removing the Linux socket gate lets foreign requests through. |
+| Persistent HTTP preflight on non-Linux Unix | `TestDev5NamedWitnessRequiresSameConnection` | Removing the response-close check accepts a closed witness connection. |
+| Binary discovery and explicit/fallback precedence | `TestDev5LaunchBinaryDiscovery` | On 34ad205 launch exits 2 instead of trying the target/core. |
+| No SDK tool artifact paths in static flag defaults | `TestDev5ArtifactDefaultsAreRuntimeOnly` | On 34ad205 help includes host-specific absolute defaults. |
+| C/Go reload log evidence, stale success, failure and timeout, watch JS/UI exit | `TestReloadWatchVerifiesFreshLog` | Restoring dispatch-only results reports false success and does not stop a failing watch. |
+
+Linux live checks used an isolated network namespace, disposable profiles,
+and Xvfb. The official Movian Go 8.4.6 binary passed named launch, probe,
+`open settings:`, log and stop. Its screenshot endpoint returned HTTP
+504 in this setup. On the official Movian M7 Linux 7.0.273 package,
+the named probe passed before the graphics backend exited with
+`GLXBadContextTag` in Xvfb; this did not validate M7 navigation,
+screenshots or reload. Compiled CLI fixtures cover those protocol flows
+without attributing that evidence to a real engine. macOS and Windows
+are cross-builds, not live checks.

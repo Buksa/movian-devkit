@@ -113,7 +113,9 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	}
 	ctx, stopSignals := signal.NotifyContext(ctx, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSignals()
-	binary := f.String("binary", "", "absolute Movian executable")
+	binary := f.String("binary", "", "absolute Movian executable (overrides discovery)")
+	config := f.String("config", "", "target registry (default with --target: mdev.json)")
+	selected := f.String("target", "", "target whose configured binary may be launched")
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	name := f.String("name", "", "named background session")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
@@ -149,12 +151,17 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 		}
 		return 2
 	}
-	if !filepath.IsAbs(*binary) || f.NArg() > 1 || (f.NArg() == 1 && strings.HasPrefix(f.Arg(0), "-")) {
+	if f.NArg() > 1 || (f.NArg() == 1 && strings.HasPrefix(f.Arg(0), "-")) {
 		return 2
 	}
 	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || namedOwner)) {
 		return 2
 	}
+	resolved, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
+	if e != nil {
+		return fail(e)
+	}
+	*binary = resolved
 	warnings := errs
 	if namedOwner {
 		// The parent has already reported warnings; this pipe only carries
@@ -264,6 +271,17 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			return fail(e)
 		}
 	}
+	var witness string
+	if namedOwner {
+		var sessionEntropy [16]byte
+		if _, e = rand.Read(sessionEntropy[:]); e != nil {
+			return fail(e)
+		}
+		witness = hex.EncodeToString(sessionEntropy[:])
+		if namedUsesSystemName {
+			plans["settings/netinfo"] = map[string]any{"sysname": "mdev-" + witness}
+		}
+	}
 	if e = runtimeWriteSeeds(persistent, plans); e != nil {
 		return fail(e)
 	}
@@ -322,6 +340,12 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	if e = process.Start(); e != nil {
 		return fail(e)
 	}
+	var procStart string
+	if namedOwner {
+		// Sample while our child is still unreaped, so Linux cannot
+		// recycle its PID before we record the original birth time.
+		procStart = namedProcessStart(process.Process.Pid)
+	}
 	wait := make(chan error, 1)
 	go func() { wait <- process.Wait() }()
 	request := make(chan net.Conn, 1)
@@ -350,7 +374,7 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 	}()
 	status := 0
 	if namedOwner {
-		s := runtimeNamedState{Name: *name, Profile: persistent, Log: log, Socket: socket, PID: process.Process.Pid, Started: true, LeaseHeld: true}
+		s := runtimeNamedState{ProcStart: procStart, Witness: witness, Plugins: plugins, Name: *name, Profile: persistent, Log: log, Socket: socket, PID: process.Process.Pid, Started: true, LeaseHeld: true}
 		portCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		tick := time.NewTicker(100 * time.Millisecond)
@@ -386,7 +410,9 @@ func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) 
 			} else {
 				// Publication on disk is authoritative. A vanished caller
 				// must not cause the owner to quit or tear down Movian.
-				_ = encode(receipt, io.Discard, s)
+				public := s
+				public.Witness, public.ProcStart, public.Plugins = "", "", nil
+				_ = encode(receipt, io.Discard, public)
 			}
 		}
 		if status == 0 {
