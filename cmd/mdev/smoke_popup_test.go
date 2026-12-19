@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,20 +15,20 @@ import (
 
 func TestSmokePopupLifecycle(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		wantOpen int32
-		wantPost int32
-		wantOK   bool
+		name      string
+		wantOpen  int32
+		wantPost  int32
+		wantError string
 	}{
-		{"parked", 1, 1, true},
-		{"preexisting", 0, 0, false},
-		{"unreadable", 0, 0, false},
-		{"finished", 1, 0, false},
-		{"ambiguous", 1, 0, false},
-		{"no-trace", 1, 0, false},
-		{"no-popup", 1, 0, false},
-		{"post-refused", 1, 1, false},
-		{"not-drained", 1, 1, false},
+		{"parked", 1, 1, ""},
+		{"preexisting", 0, 0, "already pending"},
+		{"unreadable", 0, 0, "cannot read popup queue before open"},
+		{"finished", 1, 0, "page reported ready"},
+		{"ambiguous", 1, 0, "cannot attribute"},
+		{"no-trace", 1, 0, "fresh navigation trace not observed"},
+		{"no-popup", 1, 0, "no attributable popup was observed"},
+		{"post-refused", 1, 1, "cannot cancel parked popup: HTTP 403"},
+		{"not-drained", 1, 1, "popup queue did not drain"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			log := filepath.Join(t.TempDir(), "runtime.log")
@@ -104,15 +105,16 @@ func TestSmokePopupLifecycle(t *testing.T) {
 			defer c.CloseIdleConnections()
 			r := smokeRunner{c: c, t: target{URL: server.URL}, logPath: log}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-			if tc.wantOK {
+			if tc.wantError == "" {
 				// Keep waits that must succeed tolerant of loaded CI workers.
 				cancel()
 				ctx, cancel = context.WithTimeout(context.Background(), 4*time.Second)
 			}
 			defer cancel()
 			detail, err := r.step(ctx, "popup", 1, smokeStep{Do: "open", URL: "popuptest:blocking", ExpectPopup: true}, "", false)
-			if (err == nil) != tc.wantOK || opened.Load() != tc.wantOpen || posted.Load() != tc.wantPost {
-				t.Fatalf("success=%v open=%d post=%d, want %v/%d/%d: %s %v", err == nil, opened.Load(), posted.Load(), tc.wantOK, tc.wantOpen, tc.wantPost, detail, err)
+			errorMatches := (tc.wantError == "" && err == nil) || (tc.wantError != "" && err != nil && strings.Contains(err.Error(), tc.wantError))
+			if !errorMatches || opened.Load() != tc.wantOpen || posted.Load() != tc.wantPost {
+				t.Fatalf("open=%d post=%d, want %d/%d and error %q: %s %v", opened.Load(), posted.Load(), tc.wantOpen, tc.wantPost, tc.wantError, detail, err)
 			}
 		})
 	}
