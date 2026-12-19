@@ -314,6 +314,15 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		return "", runtimeSleep(ctx, time.Duration(*s.Seconds*float64(time.Second)))
 	case "open":
 		const base = currentPagePath
+		if s.ExpectPopup {
+			pending, err := r.popupCount(ctx)
+			if err != nil {
+				return "", fmt.Errorf("cannot read popup queue before open: %w", err)
+			}
+			if pending != 0 {
+				return "", fmt.Errorf("%d popup(s) already pending; will not open or answer bystanders", pending)
+			}
+		}
 		prior, e := os.Stat(r.logPath)
 		if e != nil {
 			return "", e
@@ -337,14 +346,17 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		if e := runtimeSleep(ctx, 300*time.Millisecond); e != nil {
 			return "", e
 		}
+		if s.ExpectPopup {
+			return r.expectPopup(ctx, s.URL)
+		}
 		for {
 			p, e := r.c.prop(ctx, r.t.URL, base+"url")
 			if e == nil && p.Value == s.URL {
 				load, le := r.c.prop(ctx, r.t.URL, base+"model/loading")
 				title, te := r.c.prop(ctx, r.t.URL, base+"model/metadata/title")
-				pop, pe := r.c.prop(ctx, r.t.URL, "global/popups")
+				pop, pe := r.popupCount(ctx)
 				ready := le == nil && (!load.hasScalar() || load.Value == "0")
-				quiet := pe == nil && ((pop.isDirectory() && len(pop.Children) == 0) || pop.Value == "0" || (!pop.isDirectory() && !pop.hasValue()))
+				quiet := pe == nil && pop == 0
 				if ready && quiet && te == nil && title.hasScalar() {
 					old, _ := r.c.prop(ctx, r.t.URL, base+"url")
 					if old.Value == s.URL {
@@ -402,8 +414,12 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 		}
 		for {
 			p, e := r.c.prop(wait, r.t.URL, s.Path)
-			if e == nil {
+			missingPopupQueue := s.Path == smokePopupPath && errors.Is(e, propertyStatus(http.StatusNotFound))
+			if e == nil || missingPopupQueue {
 				val := smokeValue(s.Path, p)
+				if missingPopupQueue || (s.Path == smokePopupPath && val == nil) {
+					val = float64(0)
+				}
 				match := false
 				switch {
 				case s.Absent != nil:
@@ -547,7 +563,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 				}
 			case "open":
 				if s.ExpectPopup && !named {
-					return fail(2, errors.New("popup teardown requires an owned test session"))
+					return fail(2, errors.New("popup teardown requires an owned named test session"))
 				}
 				if !hasLog {
 					return fail(2, errors.New("open requires --log-file to verify fresh navigation"))

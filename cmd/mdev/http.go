@@ -79,6 +79,10 @@ func validPropPath(p string) bool {
 	return true
 }
 
+type propertyStatus int
+
+func (s propertyStatus) Error() string { return fmt.Sprintf("HTTP %d", s) }
+
 func (c client) prop(ctx context.Context, origin, path string) (property, error) {
 	var zero property
 	if !validPropPath(path) {
@@ -95,7 +99,7 @@ func (c client) prop(ctx context.Context, origin, path string) (property, error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return zero, fmt.Errorf("property %q: HTTP %d", path, resp.StatusCode)
+		return zero, fmt.Errorf("property %q: %w", path, propertyStatus(resp.StatusCode))
 	}
 	mimeType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if err != nil || mimeType != "text/plain" {
