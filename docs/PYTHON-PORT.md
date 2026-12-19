@@ -580,6 +580,15 @@ and [scenario JSON](https://github.com/Buksa/movian/tree/6a1b1f773c3a7f7aa2cc7a5
 | Keyboard/reload baseline runs after a test changes its prerequisites | `TestSmokeSuiteBaselineBeforePreviews` | Removed baseline ordering; reload was in the wrong position. |
 | A 404 property cannot satisfy a null expectation | `TestSmokeMissingPropMayMatchNull` | Removed the 404-to-null conversion: the assertion timed out. |
 
+Live Movian Go 8.4.6 (Linux/Xvfb, isolated loopback): `smoke run all`
+auto-started with the pinned plugins and stopped its own session. Six
+of eight definitions passed: health, keyboard-mode, reload-clean,
+preview-demo, preview-pilot and popup-parks-route. The popup route
+logged `answer=false` and the next clean route opened. `open-home`
+failed because this Go build has no C navigator trace to verify a
+same-page open, and `js-reload` failed with the explicit missing-evidence
+diagnostic. These are observed Go results, not M7 results.
+
 M7 still needs a live run of all eight definitions against the same
 core/build used by the Python harness. Pay particular attention to the
 parked route running again after Cancel, JS reload logs for the loaded
