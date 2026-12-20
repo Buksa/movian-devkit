@@ -47,6 +47,19 @@ type runtimeControl struct {
 
 func (c runtimeControl) request() string { return "mdev-stop-v1 " + c.Token + "\n" }
 
+func runtimeX11Environment(env []string, display string) []string {
+	result := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "DISPLAY", "WAYLAND_DISPLAY", "GLFW_PLATFORM":
+			continue
+		}
+		result = append(result, entry)
+	}
+	return append(result, "DISPLAY="+display, "GLFW_PLATFORM=x11")
+}
+
 // A foreground supervisor can signal only its own exec.Cmd. The stop client
 // never reads a PID file or sends a signal.
 func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) int {
@@ -121,6 +134,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	config := f.String("config", "", "target registry (default with --target: mdev.json)")
 	selected := f.String("target", "", "target whose configured binary may be launched")
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
+	display := f.String("display", "", "explicit local X11 display for the owned child (e.g. :98)")
 	name := f.String("name", "", "named background session")
 	useCollector := f.Bool("gdb-collector", false, "launch the owned named C runtime under optional Linux GDB")
 	gdbPath := f.String("gdb", "", "explicit GDB executable for --gdb-collector")
@@ -178,6 +192,10 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	}
 	if *name == "" && explicitReadyTimeout {
 		fmt.Fprintln(errs, "mdev: --ready-timeout requires --name")
+		return 2
+	}
+	if *display != "" && !x11Display.MatchString(*display) {
+		fmt.Fprintln(errs, "mdev: --display must name a local X11 display (e.g. :98)")
 		return 2
 	}
 	resolved, standaloneGo, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
@@ -406,6 +424,11 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		}
 	}
 	process.Dir = workdir
+	if *display != "" {
+		// Explicitly selected Xvfb must win over an ambient Wayland socket.
+		// Set GLFW's selector even for --binary, whose runtime is unknown.
+		process.Env = runtimeX11Environment(process.Environ(), *display)
+	}
 	process.Stdout, process.Stderr = logFile, logFile
 	// Separate group so terminal Ctrl-C reaches this supervisor once, which
 	// then directs shutdown to its own child process.

@@ -54,6 +54,9 @@ func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch
 		return attachedTarget{}, nil, err
 	}
 	args := []string{"run", "--name", a.session}
+	if options.display != "" {
+		args = append(args, "--display", options.display)
+	}
 	if options.collector {
 		args = append(args, "--gdb-collector")
 		if options.debugger != "" {
