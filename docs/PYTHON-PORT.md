@@ -691,3 +691,97 @@ validation made the doctor failure fixtures falsely pass.
   C analyzer instead of counting an offline pass as runtime approval.
   Dev.12 did not launch either runtime, and the earlier dev.11 smoke
   results are not new evidence for this build.
+
+## Changes (0.2.0-dev.13)
+
+LSP review fixes only, plus ignoring its temporary snapshots in the view
+watcher. No GDB work, generator, `.d.ts` changes, preview changes, GitHub
+release, or Python removal.
+
+- Doctor canonicalizes both the depfile paths and expected sources before
+  checking whether a dependency belongs to the core or is present in the
+  depfile. Missing paths are still checked, including paths under an
+  existing symlinked parent. Changing the core's spelling no longer makes
+  a healthy build stale. An actual newer input still fails, with an mtime
+  hint for checkouts.
+- GLW code/comment/string provenance and outline ranges are computed in a
+  linear pass over the text instead of restarting at byte zero for every
+  macro or token. Workspace filename walking no longer holds the shared
+  analysis lock; it skips dot, `node_modules` and `build*` directories.
+  Workspace and include completion results remain bounded and confined.
+- The scheduler uses the next due time and a shared dependency poll, not a
+  25 ms idle tick. Only `.view` and `.js` are analyzed. Analyzer, metadata and
+  include data are stat-keyed by path, size, mtime, mode and file identity;
+  unchanged files are not re-read or re-hashed. Parsed metadata is reused
+  while its digest is unchanged. Definitive successes and syntax rejections
+  can be cached; operational failures retry without an edit. Retry/oversize
+  graph backoff caps at 24 seconds and does not republish identical
+  diagnostics. Another open buffer's included-file claim stays visible
+  during its reanalysis; stale work cannot overwrite a newer generation.
+- Simple snapshots go to system temp. Snapshots stay beside source only for
+  relative GLW includes/imports or literal relative JS requires. The
+  read-only GLW fallback still rewrites confined relative paths; a read-only
+  JS fallback explicitly notes that the base was not preserved and Duktape
+  only checked syntax. The watcher ignores `.movian-lsp-*`. Startup sweeps
+  generated, regular snapshots older than 10 minutes **within the
+  workspace** only (not symlinks, neighboring workspaces or system temp).
+- Outside-root include diagnostics give only a path and generic reason,
+  never the analyzer's error text. On Unix, analyzer inputs are opened
+  nonblocking and checked on the opened descriptor for regular-file type.
+  Successful analyzer exit is not relabelled as a timeout if the deadline
+  races with completion. Frame lengths accept decimal digits with one
+  optional conventional separator space, not signs or extra padding.
+
+### Dev.13 regressions
+
+| Behavior | Test | Failure guarded against |
+| --- | --- | --- |
+| Canonical doctor paths and freshness | `TestNativeLSPDoctorAcceptsSymlinkedPrerequisites`, `TestNativeLSPDoctorRejectsStaleBuildAndBrokenProbes` | A valid symlink-spelled build fails, or a missing/stale prerequisite is mistaken for valid. |
+| Linear GLW outline | `TestLSPMacroSymbolsLinear`, `TestNativeLSPSymbolTokenProvenance` | A 20,000-line buffer stalls framed requests or comments and strings create phantom macros. |
+| Workspace walk concurrency and pruning | `TestLSPWorkspaceWalkDoesNotBlockAnalysis`, `TestLSPWorkspaceSymbolsSkipsGeneratedTrees`, `TestLSPPathCompletionCapsDirectoryScan` | A blocked filesystem walk prevents a fresh diagnostic; generated trees or too many entries enter completions/index. |
+| Transient failure and unsupported buffers | `TestLSPTransientAnalyzerRetries`, `TestLSPSkipsUnsupportedBuffers` | Timeout is cached forever or an unrelated extension starts analysis. |
+| Shared fingerprints and parsed metadata | `TestLSPInputCacheAcrossPolls`, `TestLSPDependencyCacheAndSharedDiagnostics` | Idle polls reopen unchanged shared inputs, identical metadata reparses, or a same-size/same-mtime replacement stays hidden. |
+| Stale analyzer result guard | `TestLSPNoStalePublishWithUncancelledAnalyzer` | An analyzer that finished after edit or close/reopen sends an obsolete diagnostic despite stable disk fingerprints. |
+| Backoff and shared claim continuity | `TestLSPUncacheableAnalysisBacksOff`, `TestLSPPendingOwnerKeepsSharedDiagnostic` | A deep graph repeats identical publications, or closing one owner clears another owner's in-flight include. |
+| Snapshot placement and read-only JS | `TestLSPSnapshotPlacementAndReadOnlyJS`, `TestLSPAnalyzerFailuresAndReadOnlyFallback` | A simple buffer rewrites the plugin directory, relative inputs lose their source base, or a read-only fallback claims full module checking. |
+| Watch scan and startup sweep | `TestLSPSnapshotSweepAndWatchExclusion` | Snapshots trigger reload or a stale one persists; current snapshots, unrelated entries and symlinks must stay untouched. |
+| Confinement of diagnostic text | `TestLSPUnconfinedDiagnosticDoesNotRepeatAnalyzerText` | An unconfined analyzer message leaks into an editor diagnostic. |
+| Input file type and deadline handling | `TestLSPNonregularInputDoesNotBlock`, `TestLSPInvocationKeepsSuccessAtDeadline` | A nonregular input stalls a worker or success at the deadline is reported as timeout. |
+| Framed lengths | `TestLSPLengthUsesUnsignedDecimal`, `TestLSPFullSyncAndLifecycle` | Signed or padded Content-Length is accepted, or canonical frames stop working. |
+
+The regressions above were exercised with stand-alone reversions or against
+dev.12 where appropriate: the old outline exceeded the generous 1.5 s
+test budget, the walker mutation blocked a versioned diagnostic, removing
+the post-lock owner/generation guard published an uncancelled old result,
+and the unguarded cache did not clear a timeout without an edit. Targeted
+cache, metadata, pending-claim, placement, sweep, watcher, privacy and
+framing mutations also failed their respective cases.
+
+### Dev.13 verification and live acceptance
+
+- Gates: Go **1.23.12** on Linux amd64, `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, native `go build ./cmd/mdev` and four
+  `CGO_ENABLED=0` cross-builds with `-trimpath -ldflags='-s -w'`:
+  `linux/amd64 → mdev-linux-amd64`, `darwin/arm64 → mdev-darwin-arm64`,
+  `windows/amd64 → mdev-windows-amd64.exe`,
+  `freebsd/amd64 → mdev-freebsd-amd64`. Only the Linux binary was executed.
+- Three local Linux stdio runs returned all 20,000 real macro symbols
+  (about 4.10 MB per response) in **54–91 ms** from request to complete
+  frame, excluding client JSON decoding. This is an observation, not a
+  timing guarantee; the regression has a generous timeout.
+- Offline on the pinned real C analyzer, run the framed editor
+  integration and doctor (64 build inputs, 12 selected objects), including a depfile using a symlinked
+  core path. These do not start Movian.
+- **Owner re-run:** run `mdev lsp doctor` on the same healthy C build both
+  by its symlink and by its resolved checkout path; then use the SDK shim
+  in a real editor with a large GLW file and several open plugin files.
+  Check that completion stays responsive, saved include edits clear
+  diagnostics without a parent edit, and an adjacent snapshot does not
+  trigger a watch reload.
+- The owner previously verified that M7 and Movian Go accepted the preview
+  route and ran plugin JS. The reported white center did **not** establish
+  that the label or the relative asset was actually rendered. This round
+  did not change or run preview. Independently rerun the same plugin/view
+  on **M7 and Movian Go** and inspect the screenshot for both a known
+  visible label and the relative asset; route acceptance alone does not
+  count as a rendering pass.

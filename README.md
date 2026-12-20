@@ -145,7 +145,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.12)
+## Native port preview (0.2.0-dev.13)
 
 The Go binary includes native runtime control, diagnostics, STPP, GLW
 preview, smoke scenarios, offline source checks, and a language server. It does
@@ -168,7 +168,9 @@ mdev lsp doctor --analyzer /checkout/movian/build.linux/movian-analyze
 ```
 
 The editor sends full buffers, not incremental range edits. GLW diagnostics
-include errors in the actual included file; JS diagnostics come from the C
+include errors in the actual included file; transient analyzer failures retry without a buffer edit.
+Simple snapshots use system temp, and adjacent snapshots for relative
+references do not trigger `mdev watch`. JS diagnostics come from the C
 analyzer's Duktape compiler, not Movian Go's JS runtime. The doctor checks
 the analyzer build and the native editor protocol; it does not regenerate
 or verify the freshness of generated metadata or TypeScript declarations.
