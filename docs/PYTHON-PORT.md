@@ -545,13 +545,17 @@ duplicate unterminated-quote diagnostic; dev.11 prints it once.
   and require the queue to drain. Popup children have no persistent ID
   in the HTTP inspector: ambiguous multiple entries are refused instead
   of blindly dismissed. Use a disposable session without concurrent UI
-  input so unrelated popups cannot replace the observed child. On a known named
-  Go runtime, an observed transition from a different URL can stand in
-  for C's navigation trace; unchanged URL cannot.
+  input so unrelated popups cannot replace the observed child. The direct
+  Go `/api/open` path does not emit C's exact `Opening <URL>` line.
+  For a known named Go session, an observed transition from a different
+  URL can stand in for that line; unrelated logs or an unchanged URL cannot.
 - Reload steps require the same fresh GLW/JS logs as `mdev reload`.
-  Every tracked development plugin must have a fresh JS outcome. Without
-  that evidence, a known Go target fails with
-  `Movian Go reports no reload evidence`, not a silent timeout or pass.
+  Every tracked development plugin must have a fresh JS outcome.
+  Go 8.4.6 did not emit per-plugin outcomes for `ReloadData` in the live
+  check below. The supplied master audit also found the direct action
+  routed to page reload, not the dev-plugin reloader. Missing evidence
+  after `ReloadData` fails; the CLI does not assume that other routes or
+  future versions cannot log outcomes.
 - The eight pinned Python definitions use only supported steps:
   `health`, `open` (including `expect_popup`), `preview`, `action`,
   `reload`, `assert_prop`, `assert_log`, `shot` and `sleep`.
@@ -588,8 +592,8 @@ auto-started with the pinned plugins and stopped its own session. Six
 of eight definitions passed: health, keyboard-mode, reload-clean,
 preview-demo, preview-pilot and popup-parks-route. The popup route
 logged `answer=false` and the next clean route opened. `open-home`
-failed because this Go build has no C navigator trace to verify a
-same-page open, and `js-reload` failed with the explicit missing-evidence
+failed because the direct `/api/open` path in this build did not emit
+C's exact `Opening <URL>` line to verify a same-page open, and `js-reload` failed with the explicit missing-evidence
 diagnostic. These are observed Go results, not M7 results.
 
 M7 still needs a live run of all eight definitions against the same
@@ -1163,7 +1167,8 @@ scope, or ptrace policy.
   launch with a verified C checkout. The start URL stays last; a later
   `open` is not a replacement during navigator startup. A Movian Go
   target or `--core none` is rejected with exit 2. Preview does not
-  enable the switch, and normal launches are unchanged.
+  enable the switch, and normal launches are unchanged. **Historical:**
+  dev.20 removes the Go and standalone refusal.
 
 ### Core Python removal
 
@@ -1196,3 +1201,50 @@ configuration as ready for deletion.
 - Tests used temporary checkout artifacts and synthetic processes only.
   No real Movian or window was started; live C/M7 capture and recapture
   on the migrated core still need a separate run.
+
+## Changes (0.2.0-dev.20)
+
+- The explicit `run --bypass-ecmascript-acl` launch option also works
+  for a configured Movian Go target and standalone `--core none`. It is
+  off by default and is not enabled by preview. The start URL remains the
+  final argument.
+- An explicit `--binary` overrides the selected target's executable,
+  not its runtime identity. Standalone launches can declare
+  `--runtime c|movian-go` without probing or guessing. Named session
+  state retains that identity for attached commands, including preview's
+  storage URI and the smoke navigation transition check. Go launch does
+  not use a C checkout as its working directory.
+- `--lang-dir` validates the requested language before seeding; it does
+  not select runtime resources. Smoke distinguishes the lack of C's exact
+  `Opening <URL>` line on Go's direct HTTP open path from the absence
+  of other navigator traces. Missing fresh per-plugin evidence after
+  `ReloadData` still fails; if no owned plugin list is available, the
+  action is not sent.
+- Failed smoke runs add Go goroutine stacks to their private evidence
+  bundle only for a fresh, witnessed Go session that invocation started.
+  The request has a 1.2 s deadline; the 0600 file is capped at 1 MiB
+  including its truncation marker. `failure.json` records a separate
+  `goroutines` status and either the dump path or a reason. Reactive GDB
+  reporting and cleanup remain separate; no goroutine request goes to
+  attached, reused, replaced, or C targets.
+
+### Dev.20 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| Explicit ACL option on configured Go or standalone; unchanged default and last start URL | `TestRunGoAndStandaloneACLArgv`, `TestRunCMetadataOracleRecipeArgv`, `TestDev10NamedPreview` | Restoring the Go/standalone refusals rejects both opt-in recipes; default launches and preview keep the ACL enabled. |
+| Explicit launch runtime retained for named consumers | `TestDev10NamedPreview/go-binary-runtime`, `TestDev10NamedPreview/go-binary-target`, `TestRunRuntimeSelectionGuards` | Dropping either runtime selection loses the saved identity used by preview and smoke. Invalid or conflicting selectors and a C checkout for Go are rejected. |
+| Go-specific, bounded, private failure artifact | `TestSmokeGoroutineFailureEvidence`, `TestSmokeGoroutineOwnedRuntimeCLI` | Removing capture loses evidence; dropping freshness or runtime checks queries a reused or non-Go instance. Tests also guard witness replacement, redirects, timeout, HTTP failures, size and file mode. |
+| Diagnostics name the specific path; no stale or unrelated evidence | `TestSmokePopupLifecycle/go-same-page`, `TestSmokeReloadEvidence`, `TestSmokeReloadAttachedGoDiagnostic` | Accepting an unrelated Go navigator event falsely verifies a same-page open. Restoring old wording hides whether `ReloadData` was sent or simply lacked fresh evidence. |
+| Language-directory help states validation only | `TestRunLangDirHelpValidationOnly` | Restoring the old help omits that the directory is not passed to the runtime. |
+
+### Dev.20 verification
+
+- Go **1.23.12** on Linux: `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, and `go build ./cmd/mdev`. Release
+  builds target Linux amd64, Darwin arm64, Windows amd64 and FreeBSD amd64.
+- The launch, preview, navigation and post-failure HTTP tests used only
+  fixtures; no Movian binary or window was started. Live checks on Movian
+  Go master are for the coordinator. In particular, source support for
+  the flag and the endpoint does not establish end-to-end plugin,
+  resource, or wedge behavior.

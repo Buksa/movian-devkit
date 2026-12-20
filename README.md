@@ -60,8 +60,11 @@ session log when the runtime emits reload evidence. See the limitations
 below, including Movian Go 8.4.6. For Movian Go, configure a target
 with `runtime: movian-go` and an absolute `binary` in `mdev.json`,
 then run `mdev run --target NAME --name dev -p .` and preview the
-same way, without a C checkout for the session. On Windows, start
-the runtime separately and use an [explicit target](#targets-and-witnesses).
+same way, without a C checkout for the session. With a standalone Go
+executable instead of a registry, use
+`mdev run --runtime movian-go --binary /absolute/path/to/movian-go --name dev -p .`.
+On Windows, start the runtime separately and use an
+[explicit target](#targets-and-witnesses).
 
 | Command | What it does |
 | --- | --- |
@@ -233,7 +236,23 @@ a second debugger; without the collector, reactive attach to an owned
 Linux session is bounded and best effort. `--gdb FILE` selects the debugger.
 Reusing a named session does not authorize stopping, signalling, or sending
 post-failure diagnostic HTTP to it. Configured endpoints likewise get no
-post-failure HTTP diagnosis. An unrelated SIGSTOP, including a late stop
+post-failure HTTP diagnosis.
+
+A failed smoke can also save a private goroutine dump for a fresh, witnessed
+Movian Go instance that smoke itself started. The Go debug endpoint is
+unauthenticated, and the Movian Go HTTP listener is not loopback-only.
+Keep that listener off untrusted networks. DevKit reads the endpoint
+only through its own session's witnessed loopback connection; it never
+queries attached or reused sessions or C Movian for goroutines. The request
+has a 1.2-second budget. A successful dump is saved as private
+`goroutines.txt` (0600, at most 1 MiB including the truncation marker);
+`failure.json` reports `captured`, `truncated`, `timeout`, `http-error`,
+or `not-applicable` with a reason where appropriate.
+The dump can contain sensitive values; review it before sharing. An HTTP
+timeout gives no stack evidence. This is separate from reactive GDB and
+does not substitute for native lifecycle traces.
+
+An unrelated SIGSTOP, including a late stop
 whose sender has already exited and cannot be verified, remains held in GDB.
 `kill -CONT` cannot release that ptrace stop. After 30 seconds, or sooner
 if the supervisor dies, the bridge kills the inferior only if the exact
@@ -275,12 +294,16 @@ If it expires, the session stays running and `run` prints
 start URLs that redirect may time out; the receipt is a startup
 observation, not a live liveness check.
 
-For metadata oracle recapture, an owned launch with a verified C Movian
-checkout accepts the explicit `run --bypass-ecmascript-acl` flag. Use it
-only with trusted development plugins: it disables ECMAScript ACL checks
-for that process. Keep the introspector route as the last argument (the
-start URL), not a later `open`. Normal launches and preview do not enable
-this option; Movian Go and `--core none` reject it.
+For metadata oracle recapture, `run --bypass-ecmascript-acl` is an
+explicit opt-in for owned C Movian and Movian Go launches, including
+standalone launches with `--core none`. Use it only with trusted
+development plugins: it disables ECMAScript ACL checks for that process.
+Keep the introspector route as the last argument (the start URL), not a
+later `open`. Normal launches and preview do not enable this option.
+
+`--lang-dir DIR` only validates that the requested language has a
+matching `DIR/<language>.lang` before seeding the language setting. It
+does not change where either runtime loads its language resources.
 
 For an already-running Xvfb, select its display explicitly, for example
 `mdev run --name dev --display :191 -p .`. Named smoke auto-start also
@@ -325,8 +348,8 @@ Movian. Popup steps require a named session and an empty pre-open popup
 queue. They decline an attributable parked popup, never confirm it, and
 fail if cleanup cannot be verified. JS reload assertions need fresh
 per-plugin log evidence; a missing result fails the step, including on
-Movian Go builds that do not log JS reloads. UI steps still require
-`--allow-ui-actions`.
+Movian Go builds that do not log per-plugin outcomes for `ReloadData`.
+UI steps still require `--allow-ui-actions`.
 
 #### Preview a plugin view
 
@@ -392,12 +415,16 @@ Launch executable precedence: explicit absolute `--binary`, then the
 optional absolute `binary` in the target selected by `--target NAME`
 (registry `--config FILE`, default `mdev.json`), then
 `CORE/build.debug/movian`. The C core resolves as for `mdev core`:
-`--core DIR`, `MOVIAN_CORE`, then the SDK setting. A standalone Go
-target can provide its executable in the registry without providing
-a C core. A configured but missing or non-executable binary is an error;
-checkout fallback applies only if the target has no binary. A configured
-`movian-go` binary runs in the caller's directory without C checkout
-inference, even if named `build.*/movian`.
+`--core DIR`, `MOVIAN_CORE`, then the SDK setting. A configured but missing
+or non-executable binary is an error unless `--binary` overrides it;
+C checkout fallback applies only when no executable is configured. With `--target NAME --binary FILE`, only the
+executable path is overridden; the selected target still supplies its
+runtime identity. Without a selected target, an explicit binary keeps
+the default C behavior unless you set `--runtime movian-go`. The selector
+takes `c` or `movian-go` and requires `--binary` or `--target`. It does
+not infer the engine from the executable name or probe the executable.
+A Go launch runs in the caller's directory and requires `--core` to be
+omitted or set to `none`, even if the binary is named `build.*/movian`.
 
 A C binary at `CORE/build.*/movian` (including `build.linux` and
 `build.debug`) runs in the verified checkout. If its surrounding checkout
@@ -405,10 +432,10 @@ does not validate, mdev checks `MOVIAN_CORE` or the SDK core setting and
 refuses when neither yields a verified C checkout. Use `--core CORE` for
 a relocated C binary. When inference falls back to a configured checkout,
 the CLI reports the selected core and the binary's inferred root on
-stderr. A standalone Movian Go binary does not require a checkout: if you
-pass it by explicit `--binary` and named it `movian` in a `build.*`
-directory, pass `--core none` explicitly.
-Do not use that override for a C build that needs its checkout resources. The Go CLI is the intended common tool for both engines;
+stderr. Standalone Movian Go does not require a C checkout, but its
+own resources still need to be installed or resolvable. Do not pass
+`--core none` to a C build that needs its checkout resources. The Go CLI
+is the intended common tool for both engines;
 the SDK remains the plugin documentation and authoring layer. The old Python
 implementation is frozen; still-missing parity is tracked in PYTHON-PORT.md.
 
