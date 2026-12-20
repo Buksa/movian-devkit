@@ -27,14 +27,50 @@ var lspChild = regexp.MustCompile(`\$[A-Za-z_]\w*\.[A-Za-z_0-9.]*$`)
 var lspEnum = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*:\s*\w*$`)
 var lspWidget = regexp.MustCompile(`\bwidget\s*\(\s*\w*$`)
 
-func lspSymbols(d lspDocument) []lspObj {
-	out := []lspObj{}
-	for i, line := range strings.Split(d.Text, "\n") {
-		if loc := lspMacro.FindStringSubmatchIndex(line); loc != nil && lspCodeAt(d, i, loc[0]) {
-			a, b := loc[2], loc[3]
-			out = append(out, lspObj{"name": line[a:b], "kind": 12, "range": lspRange(i, 0, lspLen(line)), "selectionRange": lspRange(i, lspLen(line[:a]), lspLen(line[:b]))})
+// scanLSPMacros shares the current line-start lexical state across all
+// declarations. A stationary match never needs to rescan the preceding lines.
+func scanLSPMacros(text string, visit func(int, string, int, int) bool) {
+	var state lspLexState
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if state.isCode() {
+			if loc := lspMacro.FindStringSubmatchIndex(line); loc != nil && !visit(i, line, loc[2], loc[3]) {
+				return
+			}
 		}
+		state.advance(line)
+		state.advance("\n")
 	}
+}
+
+type lspOutlinePosition struct {
+	Character int `json:"character"`
+	Line      int `json:"line"`
+}
+
+type lspOutlineRange struct {
+	End   lspOutlinePosition `json:"end"`
+	Start lspOutlinePosition `json:"start"`
+}
+
+func lspOutlineSpan(line, a, b int) lspOutlineRange {
+	return lspOutlineRange{lspOutlinePosition{b, line}, lspOutlinePosition{a, line}}
+}
+
+type lspOutlineSymbol struct {
+	Name           string          `json:"name"`
+	Kind           int             `json:"kind"`
+	Detail         string          `json:"detail,omitempty"`
+	Range          lspOutlineRange `json:"range"`
+	SelectionRange lspOutlineRange `json:"selectionRange"`
+}
+
+func lspSymbols(d lspDocument) []lspOutlineSymbol {
+	out := []lspOutlineSymbol{}
+	scanLSPMacros(d.Text, func(i int, line string, a, b int) bool {
+		out = append(out, lspOutlineSymbol{Name: line[a:b], Kind: 12, Range: lspOutlineSpan(i, 0, lspLen(line)), SelectionRange: lspOutlineSpan(i, lspLen(line[:a]), lspLen(line[:b]))})
+		return true
+	})
 	return out
 }
 func lspLocation(p string, line int) []lspObj {
@@ -73,63 +109,72 @@ func (s *lspServer) includeBase(path, target string) (string, string) {
 	return filepath.Dir(path), p
 }
 
-// lspCodeAt distinguishes a code position from comments and quoted literals.
-func lspCodeAt(d lspDocument, line, off int) bool {
-	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
-	for i := 0; i < line; i++ {
-		n := strings.IndexByte(text, '\n')
-		if n < 0 {
-			return false
-		}
-		off += n + 1
-		text = text[n+1:]
-	}
-	full := strings.ReplaceAll(d.Text, "\r\n", "\n")
-	if off < 0 || off > len(full) {
-		return false
-	}
-	var quote byte
-	var block, single, escaped bool
-	for i := 0; i < off; i++ {
-		c := full[i]
-		if single {
-			single = c != '\n'
+type lspLexState struct {
+	quote                  byte
+	block, single, escaped bool
+}
+
+func (s lspLexState) isCode() bool { return !s.block && !s.single && s.quote == 0 }
+
+func (s *lspLexState) advance(text string) {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if s.single {
+			s.single = c != '\n'
 			continue
 		}
-		if block {
-			if c == '*' && i+1 < off && full[i+1] == '/' {
-				block = false
+		if s.block {
+			if c == '*' && i+1 < len(text) && text[i+1] == '/' {
+				s.block = false
 				i++
 			}
 			continue
 		}
-		if quote != 0 {
-			if escaped {
-				escaped = false
+		if s.quote != 0 {
+			if s.escaped {
+				s.escaped = false
 			} else if c == '\\' {
-				escaped = true
-			} else if c == quote {
-				quote = 0
+				s.escaped = true
+			} else if c == s.quote {
+				s.quote = 0
 			}
 			continue
 		}
 		switch c {
 		case 39, 34, 96:
-			quote = c
+			s.quote = c
 		case '/':
-			if i+1 < off {
-				switch full[i+1] {
+			if i+1 < len(text) {
+				switch text[i+1] {
 				case '/':
-					single = true
+					s.single = true
 					i++
 				case '*':
-					block = true
+					s.block = true
 					i++
 				}
 			}
 		}
 	}
-	return !single && !block && quote == 0
+}
+
+// lspCodeAt distinguishes a code position from comments and quoted literals.
+func lspCodeAt(d lspDocument, line, off int) bool {
+	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
+	var state lspLexState
+	for i := 0; i < line; i++ {
+		n := strings.IndexByte(text, '\n')
+		if n < 0 {
+			return false
+		}
+		state.advance(text[:n+1])
+		text = text[n+1:]
+	}
+	if off < 0 || off > len(text) {
+		return false
+	}
+	state.advance(text[:off])
+	return state.isCode()
 }
 
 func (s *lspServer) jsDefinition(d lspDocument, pos lspPosition, off int) []lspObj {
@@ -267,10 +312,20 @@ func (s *lspServer) editor(m string, d lspDocument, pos lspPosition) any {
 				}
 			}
 		}
-		for i, l := range strings.Split(d.Text, "\n") {
-			a := lspMacro.FindStringSubmatch(l)
-			if len(a) > 1 && a[1] == word && path != "" && i <= pos.Line && lspCodeAt(d, i, 0) {
-				return lspLocation(path, i)
+		if path != "" {
+			line := -1
+			scanLSPMacros(d.Text, func(i int, text string, a, b int) bool {
+				if i > pos.Line {
+					return false
+				}
+				if text[a:b] == word {
+					line = i
+					return false
+				}
+				return true
+			})
+			if line >= 0 {
+				return lspLocation(path, line)
 			}
 		}
 	case "textDocument/signatureHelp":
@@ -358,7 +413,7 @@ func (s *lspServer) editor(m string, d lspDocument, pos lspPosition) any {
 					if i := strings.LastIndex(raw, "/"); i >= 0 {
 						rawDir = raw[:i+1]
 					}
-					entries, _ := os.ReadDir(p)
+					entries := lspPathEntries(p)
 					for _, e := range entries {
 						if !strings.HasPrefix(e.Name(), frag) || lspConfined(filepath.Join(p, e.Name()), s.root, s.skin) == "" {
 							continue
@@ -385,10 +440,8 @@ func (s *lspServer) editor(m string, d lspDocument, pos lspPosition) any {
 				frag := strings.TrimSpace(segment)
 				if frag != "" {
 					for _, v := range lspSymbols(d) {
-						n := v["name"].(string)
-						loc := v["selectionRange"].(lspObj)["end"].(lspObj)
-						if loc["line"].(int) < pos.Line && strings.HasPrefix(n, frag) {
-							add(n, 3, "local macro")
+						if v.SelectionRange.End.Line < pos.Line && strings.HasPrefix(v.Name, frag) {
+							add(v.Name, 3, "local macro")
 						}
 					}
 				}
@@ -418,6 +471,20 @@ func (s *lspServer) editor(m string, d lspDocument, pos lspPosition) any {
 		return out
 	}
 	return nil
+}
+
+// Bound filesystem work in path completion even if the directory contains
+// millions of entries. The returned completion labels are still sorted.
+const lspPathEntryLimit = 2048
+
+func lspPathEntries(p string) []os.DirEntry {
+	dir, err := os.Open(p)
+	if err != nil {
+		return nil
+	}
+	defer dir.Close()
+	entries, _ := dir.ReadDir(lspPathEntryLimit)
+	return entries
 }
 
 func lspRegular(p string) bool {
@@ -544,11 +611,26 @@ func lspContext(before string) lspCursorContext {
 	return result
 }
 
-func (s *lspServer) workspaceSymbols(query string) []lspObj {
-	needle := strings.ToLower(query)
+// The reader captures immutable document text under the server mutex, then
+// walks and sorts without holding it so analyzer publications can proceed.
+type lspWorkspaceQuery struct {
+	root, query string
+	docs        []lspDocument
+}
+
+func (s *lspServer) workspaceQuery(query string) lspWorkspaceQuery {
+	docs := make([]lspDocument, 0, len(s.docs))
+	for _, d := range s.docs {
+		docs = append(docs, d)
+	}
+	return lspWorkspaceQuery{s.root, query, docs}
+}
+
+func (q lspWorkspaceQuery) symbols() []lspObj {
+	needle := strings.ToLower(q.query)
 	out := []lspObj{}
 	visited := 0
-	_ = filepath.WalkDir(s.root, func(p string, e fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(q.root, func(p string, e fs.DirEntry, err error) error {
 		visited++
 		if visited > 20000 || len(out) >= 2000 {
 			return filepath.SkipAll
@@ -557,7 +639,7 @@ func (s *lspServer) workspaceSymbols(query string) []lspObj {
 			return nil
 		}
 		if e.IsDir() {
-			if p != s.root && strings.HasPrefix(e.Name(), ".") {
+			if p != q.root && (strings.HasPrefix(e.Name(), ".") || e.Name() == "node_modules" || strings.HasPrefix(e.Name(), "build")) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -565,17 +647,16 @@ func (s *lspServer) workspaceSymbols(query string) []lspObj {
 		if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), ".") || filepath.Ext(p) != ".view" || !strings.Contains(strings.ToLower(e.Name()), needle) {
 			return nil
 		}
-		rel, err := filepath.Rel(s.root, p)
+		rel, err := filepath.Rel(q.root, p)
 		if err == nil {
 			out = append(out, lspObj{"name": e.Name(), "kind": 1, "containerName": filepath.ToSlash(filepath.Dir(rel)), "location": lspLocation(p, 0)[0]})
 		}
 		return nil
 	})
-	for _, d := range s.docs {
+	for _, d := range q.docs {
 		for _, sym := range lspSymbols(d) {
-			name := sym["name"].(string)
-			if strings.Contains(strings.ToLower(name), needle) {
-				out = append(out, lspObj{"name": name, "kind": sym["kind"], "location": lspObj{"uri": d.URI, "range": sym["range"]}})
+			if strings.Contains(strings.ToLower(sym.Name), needle) {
+				out = append(out, lspObj{"name": sym.Name, "kind": sym.Kind, "location": lspObj{"uri": d.URI, "range": sym.Range}})
 			}
 		}
 	}
@@ -593,9 +674,9 @@ func (s *lspServer) workspaceSymbols(query string) []lspObj {
 	return out
 }
 
-func (s *lspServer) documentSymbols(d lspDocument) []lspObj {
+func (s *lspServer) documentSymbols(d lspDocument) []lspOutlineSymbol {
 	if d.URI == "" || strings.EqualFold(filepath.Ext(lspPath(d.URI)), ".js") {
-		return []lspObj{}
+		return []lspOutlineSymbol{}
 	}
 	out := lspSymbols(d)
 	tokens := s.editorTokens(d)
@@ -608,7 +689,7 @@ func (s *lspServer) documentSymbols(d lspDocument) []lspObj {
 	return s.symbolsFromTokens(symbolDocument, tokens, out)
 }
 
-func (s *lspServer) symbolsFromTokens(symbolDocument lspDocument, tokens []lspToken, out []lspObj) []lspObj {
+func (s *lspServer) symbolsFromTokens(symbolDocument lspDocument, tokens []lspToken, out []lspOutlineSymbol) []lspOutlineSymbol {
 	path := filepath.Clean(lspPath(symbolDocument.URI))
 	local := make([]lspToken, 0, len(tokens))
 	for _, t := range tokens {
@@ -616,9 +697,10 @@ func (s *lspServer) symbolsFromTokens(symbolDocument lspDocument, tokens []lspTo
 			local = append(local, t)
 		}
 	}
+	lines := strings.Split(strings.ReplaceAll(symbolDocument.Text, "\r\n", "\n"), "\n")
 	seen := map[string]bool{}
 	add := func(name string, kind int, t lspToken, detail string) {
-		if name == "" || t.Line <= 0 {
+		if name == "" || t.Line <= 0 || t.Line > len(lines) {
 			return
 		}
 		k := fmt.Sprintf("%d:%d:%s", t.Line, kind, name)
@@ -626,8 +708,8 @@ func (s *lspServer) symbolsFromTokens(symbolDocument lspDocument, tokens []lspTo
 			return
 		}
 		seen[k] = true
-		r := lspRange(t.Line-1, 0, lspLen(lspLine(symbolDocument, t.Line-1)))
-		out = append(out, lspObj{"name": name, "kind": kind, "detail": detail, "range": r, "selectionRange": r})
+		r := lspOutlineSpan(t.Line-1, 0, lspLen(lines[t.Line-1]))
+		out = append(out, lspOutlineSymbol{Name: name, Kind: kind, Detail: detail, Range: r, SelectionRange: r})
 	}
 	for i, t := range local {
 		if i+1 >= len(local) {

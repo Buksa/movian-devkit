@@ -162,11 +162,11 @@ func TestNativeLSPSymbolTokenProvenance(t *testing.T) {
 		{Type: "IDENTIFIER", File: filepath.Join(filepath.Dir(p), "included.view"), Line: 1, Value: "included"},
 		{Type: "COLON", File: filepath.Join(filepath.Dir(p), "included.view"), Line: 1},
 	}, nil)
-	if len(result) != 1 || result[0]["name"] != "local" {
+	if len(result) != 1 || result[0].Name != "local" {
 		t.Fatalf("provenance: %v", result)
 	}
-	end := result[0]["range"].(lspObj)["end"].(lspObj)
-	if end["character"] != 12 {
+	end := result[0].Range.End
+	if end.Character != 12 {
 		t.Fatalf("UTF-16 range: %v", end)
 	}
 }

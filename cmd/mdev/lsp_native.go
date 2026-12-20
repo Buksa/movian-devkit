@@ -265,6 +265,9 @@ func (s *lspServer) serve(ctx context.Context, in io.Reader, out, errs io.Writer
 			s.mu.Lock()
 			result, code = s.handle(ctx, m.Method, p, send)
 			s.mu.Unlock()
+			if q, ok := result.(lspWorkspaceQuery); ok {
+				result = q.symbols()
+			}
 		}
 		if len(m.ID) > 0 {
 			resp := lspObj{"id": m.ID}
@@ -361,7 +364,7 @@ func (s *lspServer) handle(ctx context.Context, m string, p lspParams, send func
 		s.enqueueAnalysis(d.URI)
 		return nil, 0
 	case "workspace/symbol":
-		return s.workspaceSymbols(p.Query), 0
+		return s.workspaceQuery(p.Query), 0
 	case "textDocument/documentSymbol":
 		return s.documentSymbols(d), 0
 	case "textDocument/hover", "textDocument/definition", "textDocument/completion", "textDocument/signatureHelp":
