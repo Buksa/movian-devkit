@@ -23,7 +23,7 @@ import (
 const (
 	lspAnalysisDebounce = 100 * time.Millisecond
 	lspDependencyPoll   = 1500 * time.Millisecond
-	lspMaxRetry         = 24 * time.Second
+	lspMaxRetry         = 8 * time.Second
 	lspAnalyzerTimeout  = 2 * time.Second
 	lspAnalyzerOutput   = 16 << 20
 	lspSourceLimit      = 2 << 20
@@ -37,6 +37,7 @@ type lspDocAnalysis struct {
 	digest     [32]byte
 	cached     bool
 	backoff    time.Duration
+	retryAt    time.Time
 	tokens     []lspToken
 	tokenText  string
 	claims     map[string][]lspObj
@@ -69,6 +70,7 @@ func (s *lspServer) enqueueAnalysis(uri string) {
 		a.cancel()
 	}
 	a.backoff = 0
+	a.retryAt = time.Time{}
 	a.generation++
 	a.due = time.Now().Add(lspAnalysisDebounce)
 	s.wakeAnalysis()
@@ -152,7 +154,7 @@ func (s *lspServer) monitorAnalysis(ctx context.Context, send func(lspObj) error
 			if poll.IsZero() || !poll.After(now) {
 				poll = now.Add(lspDependencyPoll)
 				for _, a := range s.analysis {
-					if a.due.IsZero() && a.cancel == nil {
+					if a.cancel == nil && (a.due.IsZero() || a.due.Equal(a.retryAt)) {
 						a.due = now
 					}
 				}
@@ -180,7 +182,7 @@ func (s *lspServer) monitorAnalysis(ctx context.Context, send func(lspObj) error
 				s.running++
 				s.workers.Add(1)
 				cfg := lspAnalysisConfig{s.core, s.root, s.skin, s.analyzer, s.metadataPath}
-				go s.analyzeDocument(work, cancel, cfg, s.docs[uri], next, next.generation, next.digest, next.cached, send)
+				go s.analyzeDocument(work, cancel, cfg, s.docs[uri], next, next.generation, next.digest, next.cached, next.retryAt, send)
 			}
 		} else {
 			poll = time.Time{}
@@ -204,7 +206,7 @@ func (s *lspServer) monitorAnalysis(ctx context.Context, send func(lspObj) error
 	}
 }
 
-func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFunc, cfg lspAnalysisConfig, d lspDocument, owner *lspDocAnalysis, generation uint64, oldDigest [32]byte, cached bool, send func(lspObj) error) {
+func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFunc, cfg lspAnalysisConfig, d lspDocument, owner *lspDocAnalysis, generation uint64, oldDigest [32]byte, cached bool, retryAt time.Time, send func(lspObj) error) {
 	defer s.workers.Done()
 	defer cancel()
 	defer s.wakeAnalysis()
@@ -217,10 +219,12 @@ func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFu
 	}
 	inputs, meta, metaErr := s.inputs.shared(cfg)
 	digest := lspAnalysisDigest(cfg, d, inputs, deps)
-	unchanged := cached && cacheable && oldDigest == digest
+	sameInput := oldDigest == digest
+	unchanged := cached && cacheable && sameInput
+	waitRetry := sameInput && time.Now().Before(retryAt)
 	var result lspAnalysisResult
 	stable := true
-	if !unchanged && ctx.Err() == nil {
+	if !unchanged && !waitRetry && ctx.Err() == nil {
 		result = cfg.analyze(ctx, d, filepath.Dir(path), true)
 		if metaErr != nil {
 			if result.claims == nil {
@@ -247,6 +251,13 @@ func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFu
 	}
 	now := time.Now()
 	owner.due = time.Time{}
+	if waitRetry {
+		owner.due = retryAt
+		return
+	}
+	if !sameInput {
+		owner.backoff = 0
+	}
 	if unchanged {
 		if owner.published != generation {
 			owner.published = generation
@@ -276,9 +287,11 @@ func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFu
 	owner.claims = result.claims
 	if retrying {
 		owner.backoff = max(lspDependencyPoll, min(lspMaxRetry, 2*owner.backoff))
-		owner.due = now.Add(owner.backoff)
+		owner.retryAt = now.Add(owner.backoff)
+		owner.due = owner.retryAt
 	} else {
 		owner.backoff = 0
+		owner.retryAt = time.Time{}
 	}
 	if !same {
 		s.publishAnalysis(old, result.claims, d.URI, send)
@@ -639,7 +652,7 @@ func (c lspAnalysisConfig) fallbackText(path, text string) (string, error) {
 func lspAnalysisDigest(c lspAnalysisConfig, d lspDocument, shared lspSharedDigests, deps [32]byte) [32]byte {
 	h := sha256.New()
 	put := func(v string) { fmt.Fprintf(h, "%d:", len(v)); io.WriteString(h, v) }
-	for _, v := range []string{d.URI, d.Text, c.core, c.root, c.skin, c.analyzer, c.metadata, shared.analyzerError, shared.metadataError} {
+	for _, v := range []string{d.URI, d.Text, c.core, c.root, c.skin, c.analyzer, c.metadata, shared.analyzerError, shared.metadataError, shared.analyzerMark, shared.metadataMark} {
 		put(v)
 	}
 	h.Write(shared.analyzer[:])
@@ -700,6 +713,7 @@ func (c lspAnalysisConfig) includeFingerprint(ctx context.Context, path, text st
 				continue
 			}
 			budget -= f.size
+			put(f.mark.fingerprint())
 			h.Write(f.digest[:])
 			visit(p, f.targets, depth+1)
 		}

@@ -34,6 +34,12 @@ func TestLSPInputCacheAcrossPolls(t *testing.T) {
 	an := lspTestFile(t, filepath.Join(root, "analyzer"), "analyzer v1", 0700)
 	md := lspTestFile(t, filepath.Join(root, "metadata.json"), `{"glw":{"widgets":[{"name":"one","registered":true}]}}`, 0600)
 	cfg := lspAnalysisConfig{analyzer: an, metadata: md}
+	past := time.Now().Add(-time.Minute)
+	for _, f := range []string{an, md} {
+		if err := os.Chtimes(f, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cache := new(lspInputCache)
 
 	old, _, err := cache.shared(cfg)
@@ -69,7 +75,7 @@ func TestLSPInputCacheAcrossPolls(t *testing.T) {
 	}
 	replace(md, `{"glw":{"widgets":[{"name":"one","registered":true}]}}`)
 	same, _, err := cache.shared(cfg)
-	if err != nil || same != next || cache.digestReads != 4 || cache.metadataLoads != 1 {
+	if err != nil || same.metadata != next.metadata || cache.digestReads != 4 || cache.metadataLoads != 1 {
 		t.Fatalf("same metadata bytes should not reparse on replacement: reads=%d loads=%d (%v)", cache.digestReads, cache.metadataLoads, err)
 	}
 	replace(md, `{"glw":{"widgets":[{"name":"two","registered":true}]}}`)
@@ -107,7 +113,7 @@ exit 1
 			s.workers.Add(1)
 			go func() {
 				defer close(done)
-				s.analyzeDocument(context.Background(), func() {}, lspAnalysisConfig{core: root, root: root, skin: root, analyzer: an}, old, owner, 1, [32]byte{}, false, send)
+				s.analyzeDocument(context.Background(), func() {}, lspAnalysisConfig{core: root, root: root, skin: root, analyzer: an}, old, owner, 1, [32]byte{}, false, time.Time{}, send)
 			}()
 			waitLSPMarker(t, filepath.Join(root, "entered"))
 			s.mu.Lock()
@@ -155,7 +161,7 @@ exit 1
 	for i := 1; i <= 2; i++ {
 		s.running++
 		s.workers.Add(1)
-		s.analyzeDocument(context.Background(), func() {}, cfg, d, owner, 1, owner.digest, owner.cached, send)
+		s.analyzeDocument(context.Background(), func() {}, cfg, d, owner, 1, owner.digest, owner.cached, time.Time{}, send)
 		if owner.cached || owner.backoff != time.Duration(i)*lspDependencyPoll || pubs != 1 {
 			t.Fatalf("attempt %d: cache=%t backoff=%s publications=%d", i, owner.cached, owner.backoff, pubs)
 		}
@@ -213,4 +219,155 @@ printf '{"ok":true}'
 		t.Fatalf("only JS should have invoked the analyzer: %q (%v)", modes, err)
 	}
 	p.finish()
+}
+
+func TestLSPCacheRehashesRacyMtime(t *testing.T) {
+	root := t.TempDir()
+	an := lspTestFile(t, filepath.Join(root, "analyzer"), "old", 0700)
+	// A future/rounded mtime, still within the timestamp uncertainty
+	// interval, must not be trusted even when the stat key has not changed.
+	now := time.Now()
+	if err := os.Chtimes(an, now, now); err != nil {
+		t.Fatal(err)
+	}
+	c := new(lspInputCache)
+	cfg := lspAnalysisConfig{analyzer: an}
+	before, _, err := c.shared(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := c.shared(cfg)
+	if err != nil || after != before || c.digestReads != 2 {
+		t.Fatalf("racy input should be hashed again, got %d read(s), %v", c.digestReads, err)
+	}
+}
+
+func TestLSPCacheCtimeDetectsRestoredMtime(t *testing.T) {
+	root := t.TempDir()
+	p := lspTestFile(t, filepath.Join(root, "analyzer"), "old", 0700)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lspCTime(fi).IsZero() {
+		t.Skip("platform does not expose ctime")
+	}
+	c := new(lspInputCache)
+	cfg := lspAnalysisConfig{analyzer: p}
+	before, _, err := c.shared(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Separate the inode timestamp on filesystems with millisecond ticks.
+	time.Sleep(20 * time.Millisecond)
+	lspTestFile(t, p, "new", 0700)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	fi2, err := os.Stat(p)
+	if err != nil || !os.SameFile(fi, fi2) || fi.Size() != fi2.Size() || !fi.ModTime().Equal(fi2.ModTime()) {
+		t.Fatalf("expected same-inode, same-size, restored-mtime fixture: %v", err)
+	}
+	after, _, err := c.shared(cfg)
+	if err != nil || before.analyzer == after.analyzer || c.digestReads != 2 {
+		t.Fatalf("ctime-only change missed: %d read(s), %v", c.digestReads, err)
+	}
+}
+
+func TestLSPCacheCtimeDetectsReusedInode(t *testing.T) {
+	root := t.TempDir()
+	p := lspTestFile(t, filepath.Join(root, "analyzer"), "old", 0700)
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lspCTime(fi).IsZero() {
+		t.Skip("platform does not expose ctime")
+	}
+	c := new(lspInputCache)
+	cfg := lspAnalysisConfig{analyzer: p}
+	before, _, err := c.shared(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make the key otherwise identical even on filesystems which don't
+	// immediately reuse an inode. Emulate only the identity that stat would
+	// report on reuse; the old digest/ctime and new file bytes are real.
+	time.Sleep(20 * time.Millisecond)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	lspTestFile(t, p, "new", 0700)
+	if err := os.Chtimes(p, old, old); err != nil {
+		t.Fatal(err)
+	}
+	now, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(fi, now) {
+		t.Log("filesystem allocated a new inode; emulate stat reporting the old identity")
+		c.binary.mark.info = now
+	}
+	after, _, err := c.shared(cfg)
+	if err != nil || before.analyzer == after.analyzer || c.digestReads != 2 {
+		t.Fatalf("reused inode kept stale digest: %d read(s), %v", c.digestReads, err)
+	}
+}
+
+func TestLSPFileMarksResetPersistentBackoff(t *testing.T) {
+	for _, input := range []string{"include", "analyzer", "metadata"} {
+		t.Run(input, func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("shell fixture")
+			}
+			root := t.TempDir()
+			t.Setenv("LSP_RETRY_ROOT", root)
+			an := lspTestFile(t, filepath.Join(root, "analyzer"), `#!/bin/sh
+if test "$1" = --tokens; then printf '{"tokens":[]}'; exit 0; fi
+echo check >> "$LSP_RETRY_ROOT/calls"
+exit 7
+`, 0700)
+			dep := lspTestFile(t, filepath.Join(root, "dep.view"), "widget label {}", 0600)
+			md := lspTestFile(t, filepath.Join(root, "meta.json"), "{}", 0600)
+			cfg := lspAnalysisConfig{core: root, root: root, skin: root, analyzer: an, metadata: md}
+			d := lspDocument{URI: lspURI(filepath.Join(root, "root.view")), Text: "#include \"dep.view\""}
+			owner := &lspDocAnalysis{generation: 1}
+			s := &lspServer{docs: map[string]lspDocument{d.URI: d}, analysis: map[string]*lspDocAnalysis{d.URI: owner}, inputs: new(lspInputCache)}
+			run := func(deadline time.Time) {
+				s.running++
+				s.workers.Add(1)
+				s.analyzeDocument(context.Background(), func() {}, cfg, d, owner, 1, owner.digest, owner.cached, deadline, func(lspObj) error { return nil })
+			}
+			for i := 0; i < 5; i++ {
+				run(time.Time{})
+			}
+			if owner.backoff != 8*time.Second {
+				t.Fatalf("persistent work should back off to max 8s, got %s", owner.backoff)
+			}
+			run(owner.retryAt)
+			calls, err := os.ReadFile(filepath.Join(root, "calls"))
+			if err != nil || strings.Count(string(calls), "\n") != 5 {
+				t.Fatalf("input probe ran analyzer before backoff elapsed: %q %v", calls, err)
+			}
+			path := map[string]string{"include": dep, "analyzer": an, "metadata": md}[input]
+			earlier := time.Now().Add(-time.Minute)
+			if err := os.Chtimes(path, earlier, earlier); err != nil {
+				t.Fatal(err)
+			}
+			run(owner.retryAt)
+			calls, err = os.ReadFile(filepath.Join(root, "calls"))
+			if err != nil || strings.Count(string(calls), "\n") != 6 || owner.backoff != lspDependencyPoll {
+				t.Fatalf("changed %s mark (identical bytes) did not reset backoff immediately: %q %s %v", input, calls, owner.backoff, err)
+			}
+		})
+	}
 }

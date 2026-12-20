@@ -9,11 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 type lspFileMark struct {
-	path string
-	info os.FileInfo
+	path   string
+	info   os.FileInfo
+	ctime  time.Time
+	readAt time.Time
 }
 
 func lspMarkFile(path string, info os.FileInfo) lspFileMark {
@@ -22,13 +25,26 @@ func lspMarkFile(path string, info os.FileInfo) lspFileMark {
 	if !os.SameFile(info, info) {
 		return lspFileMark{}
 	}
-	return lspFileMark{path, info}
+	return lspFileMark{path: path, info: info, ctime: lspCTime(info), readAt: time.Now()}
 }
 
 func (m lspFileMark) matches(path string, info os.FileInfo) bool {
+	// Coarse filesystems may report the same mtime for two writes in
+	// the same tick. Always recheck content for a mark read near that tick.
 	return m.path == path && m.info != nil &&
+		m.readAt.Sub(m.info.ModTime()) >= 2*time.Second &&
+		m.ctime.Equal(lspCTime(info)) &&
 		m.info.Size() == info.Size() && m.info.ModTime().Equal(info.ModTime()) &&
 		m.info.Mode() == info.Mode() && os.SameFile(m.info, info)
+}
+
+func (m lspFileMark) fingerprint() string {
+	if m.info == nil {
+		return ""
+	}
+	dev, ino := lspFileID(m.info)
+	return fmt.Sprintf("%d/%d/%d/%s/%s/%d", dev, ino, m.info.Size(),
+		m.info.ModTime().UTC().Format(time.RFC3339Nano), m.ctime.UTC().Format(time.RFC3339Nano), m.info.Mode())
 }
 
 type lspCachedFile struct {
@@ -54,6 +70,7 @@ var lspIncludeBudget = errors.New("include byte budget exhausted")
 type lspSharedDigests struct {
 	analyzer, metadata           [32]byte
 	analyzerError, metadataError string
+	analyzerMark, metadataMark   string
 }
 
 func (c *lspInputCache) shared(cfg lspAnalysisConfig) (lspSharedDigests, lspMetadata, error) {
@@ -65,6 +82,7 @@ func (c *lspInputCache) shared(cfg lspAnalysisConfig) (lspSharedDigests, lspMeta
 			out.analyzerError = err.Error()
 		} else {
 			out.analyzer = c.binary.digest
+			out.analyzerMark = c.binary.mark.fingerprint()
 		}
 	}
 	if cfg.metadata == "" {
@@ -76,6 +94,7 @@ func (c *lspInputCache) shared(cfg lspAnalysisConfig) (lspSharedDigests, lspMeta
 	}
 	if c.md.mark.path == cfg.metadata {
 		out.metadata = c.md.digest
+		out.metadataMark = c.md.mark.fingerprint()
 	}
 	return out, meta, err
 }

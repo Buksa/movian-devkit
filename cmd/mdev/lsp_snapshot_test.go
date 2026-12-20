@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -75,6 +76,15 @@ func TestLSPSnapshotSweepAndWatchExclusion(t *testing.T) {
 	sym := filepath.Join(root, ".movian-lsp-126.view")
 	if runtime.GOOS != "windows" {
 		if err := os.Symlink(other, sym); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("touch", "-h", "-t", staleTime.Format("200601021504.05"), sym).CombinedOutput(); err != nil {
+			t.Fatalf("age snapshot symlink: %v: %s", err, out)
+		}
+		if info, err := os.Lstat(sym); err != nil || time.Since(info.ModTime()) < 10*time.Minute {
+			t.Fatalf("fixture symlink not stale: %v %v", info, err)
+		}
+		if err := os.Symlink(filepath.Dir(other), filepath.Join(root, "linked-snapshot-dir")); err != nil {
 			t.Fatal(err)
 		}
 	}
