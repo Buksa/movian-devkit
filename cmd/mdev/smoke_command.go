@@ -377,9 +377,10 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 			if trace.MatchString(delta) {
 				break
 			}
-			// Movian Go does not publish C's navigator trace. A verified
-			// owned Go session can substitute an observed URL transition,
-			// never the same page that was already current before dispatch.
+			// The direct Go /api/open path does not emit C's exact
+			// "Opening <URL>" line. Other navigator logs do not prove
+			// dispatch. A verified named Go session can substitute a
+			// URL transition, never the page already current before it.
 			if goPreviousURL != "" && goPreviousURL != s.URL {
 				p, err := r.c.prop(ctx, r.t.URL, base+"url")
 				if err == nil && p.hasScalar() && p.Value == s.URL {

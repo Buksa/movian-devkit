@@ -26,7 +26,8 @@ func TestSmokeReloadEvidence(t *testing.T) {
 		{name: "both", js: true, fresh: fmt.Sprintf("Reloaded dev plugin %s\nReloaded dev plugin %s\n", one, two), want: "JS reload:"},
 		{name: "missing", js: true, stale: "Reloaded dev plugin " + two + "\n", fresh: "Reloaded dev plugin " + one + "\n", want: two + ": timeout", wantFailure: true},
 		{name: "compile", js: true, fresh: fmt.Sprintf("Reloaded dev plugin %s\nReloaded dev plugin %s\nUnable to compile %s -- SyntaxError\n", one, two, filepath.Join(two, "entry.js")), want: two + ": failed", wantFailure: true},
-		{name: "go", runtime: "movian-go", js: true, want: "Movian Go reports no reload evidence", wantFailure: true},
+		{name: "go-with-fresh-evidence", runtime: "movian-go", js: true, fresh: fmt.Sprintf("Reloaded dev plugin %s\nReloaded dev plugin %s\n", one, two), want: "JS reload:"},
+		{name: "go", runtime: "movian-go", js: true, want: "Movian Go reports no reload evidence after ReloadData", wantFailure: true},
 		{name: "ui", want: "no GLW errors in fresh log"},
 		{name: "ui-error", fresh: "GLW |E| Error test.view:3: broken\n", want: "GLW errors after ReloadUI", wantFailure: true},
 	}
@@ -103,7 +104,7 @@ func TestSmokeReloadAttachedGoDiagnostic(t *testing.T) {
 	args := []string{"smoke", "run", "js-check", "--dir", d, "--config", cfg, "--target", "tv", "--allow-ui-actions", "--json"}
 	var out, errs bytes.Buffer
 	rc, handled := runSmokeCommand(context.Background(), args, &out, &errs)
-	if !handled || rc != 1 || !strings.Contains(out.String(), "Movian Go reports no reload evidence") {
+	if !handled || rc != 1 || !strings.Contains(out.String(), "Movian Go ReloadData not sent: no owned development plugin list") {
 		t.Fatalf("expected clear JS assertion failure: rc=%d %s %s", rc, &out, &errs)
 	}
 }

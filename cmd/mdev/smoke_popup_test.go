@@ -46,14 +46,18 @@ func TestSmokePopupLifecycle(t *testing.T) {
 				switch req.URL.Path {
 				case "/api/open":
 					opened.Add(1)
-					if tc.name != "no-trace" && !strings.HasPrefix(tc.name, "go-") {
+					if (tc.name != "no-trace" && !strings.HasPrefix(tc.name, "go-")) || tc.name == "go-same-page" {
 						f, err := os.OpenFile(log, os.O_APPEND|os.O_WRONLY, 0600)
 						if err != nil {
 							t.Error(err)
 							w.WriteHeader(http.StatusInternalServerError)
 							return
 						}
-						_, err = fmt.Fprintln(f, "navigator [DEBUG]: Opening popuptest:blocking")
+						line := "navigator [DEBUG]: Opening popuptest:blocking"
+						if tc.name == "go-same-page" {
+							line = "navigator [DEBUG]: NAV openurl event popuptest:blocking"
+						}
+						_, err = fmt.Fprintln(f, line)
 						f.Close()
 						if err != nil {
 							t.Error(err)

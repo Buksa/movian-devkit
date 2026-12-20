@@ -17,7 +17,7 @@ func (r smokeRunner) reload(ctx context.Context, js bool) (string, error) {
 		// An explicit attachment has no authoritative list of loaded dev
 		// plugins. Don't send an unverifiable JS reload to it.
 		if r.t.Runtime == "movian-go" && (r.selection.session == "" || len(r.reloadPlugins) == 0) {
-			return "", errors.New("Movian Go reports no reload evidence")
+			return "", errors.New("Movian Go ReloadData not sent: no owned development plugin list")
 		}
 	}
 	if r.logPath == "" {
@@ -51,7 +51,7 @@ func (r smokeRunner) reload(ctx context.Context, js bool) (string, error) {
 		details = append(details, fmt.Sprintf("%s: %s (%s)", p.Plugin, p.Status, p.Detail))
 	}
 	if !hasEvidence && r.t.Runtime == "movian-go" {
-		return "", errors.New("Movian Go reports no reload evidence")
+		return "", errors.New("Movian Go reports no reload evidence after ReloadData")
 	}
 	if !ok {
 		return "", fmt.Errorf("JS reload failed: %s", strings.Join(details, "; "))
