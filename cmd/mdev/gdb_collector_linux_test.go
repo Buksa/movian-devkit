@@ -217,6 +217,37 @@ func TestGDBCollectorBridgeEventsAndMandatoryRateLimit(t *testing.T) {
 	}
 }
 
+func TestGDBCollectorBridgeKillsStoppedInferiorWithoutAck(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("Python fixture unavailable (optional embedded-GDB backend)")
+	}
+	dir := t.TempDir()
+	plan, err := collectorLoadPlan(collectorTestPlan(t, dir), "prop-subscribe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(plan)
+	lspTestFile(t, filepath.Join(dir, "collector.json"), string(data), 0600)
+	lspTestFile(t, filepath.Join(dir, "collector.py"), string(gdbCollectorBridge), 0600)
+	lspTestFile(t, filepath.Join(dir, "fixture.py"), collectorFakeGDB, 0600)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, python, "-I", "fixture.py")
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "MDEV_GDB_STATE="+dir, "MDEV_GDB_SESSION=test-session", "MDEV_FIXTURE_NO_ACK=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("collector did not safely close a failed startup: %v: %s", err, out)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+	if err != nil || !strings.Contains(string(b), `"event":"inferior-exited"`) ||
+		!strings.Contains(string(b), `"event":"collector-final"`) ||
+		!strings.Contains(string(b), "never continued from startup") ||
+		strings.Contains(string(b), `"event":"enter"`) {
+		t.Fatalf("missing honest failed-start evidence or inferior ran unacknowledged: %s (%v)", b, err)
+	}
+}
+
 const collectorFakeGDB = `
 import json, os, sys, threading, time, types
 gdb = types.ModuleType("gdb")
@@ -229,6 +260,7 @@ gdb.TYPE_CODE_BOOL = 2
 gdb.TYPE_CODE_ENUM = 3
 gdb.TYPE_CODE_PTR = 4
 gdb.GdbError = ValueError
+no_ack = os.getenv("MDEV_FIXTURE_NO_ACK") == "1"
 class Breakpoint:
     def __init__(self, s, internal=False):
         assert internal
@@ -290,6 +322,9 @@ def execute(cmd):
         thread.ptid = (os.getpid(), 2, 0)
         hit("arch_exit")
         gdb.events.exited.fire(types.SimpleNamespace(exit_code=7))
+    elif cmd == "kill":
+        assert no_ack, "normal scenario was killed"
+        gdb.events.exited.fire(types.SimpleNamespace(exit_code=None))
     else:
         raise ValueError(cmd)
 gdb.execute = execute
@@ -312,9 +347,21 @@ def host_ack():
     with os.fdopen(fd,"w") as f:
         json.dump(ready, f)
     os.rename("host.ack", "ready-ack.json")
-h = threading.Thread(target=host_ack)
-h.start()
-commands["mdev-collector-start"].invoke("", False)
-h.join()
-commands["mdev-collector-final"].invoke("", False)
+start = commands["mdev-collector-start"].invoke
+if no_ack:
+    cls = start.__func__.__globals__["_Collector"]
+    wait = cls.wait_ack
+    cls.wait_ack = lambda self, ready: wait(self, ready, 0.08)
+    try:
+        start("", False)
+    except gdb.GdbError as exc:
+        assert "no verified host acknowledgment" in str(exc), repr(exc)
+    else:
+        raise AssertionError("startup completed without a host acknowledgment")
+else:
+    h = threading.Thread(target=host_ack)
+    h.start()
+    start("", False)
+    h.join()
+    commands["mdev-collector-final"].invoke("", False)
 `
