@@ -22,12 +22,12 @@ import (
 )
 
 func TestNamedReadyTimeoutRejectsOverTwoMinutes(t *testing.T) {
-	// Even with a regressed cap, this explicit nonexistent path cannot launch.
+	// An invalid relative --binary is rejected before any detachment,
+	// even if the deadline validation regresses.
 	var errs bytes.Buffer
-	path := filepath.Join(t.TempDir(), "nonexistent-fixture")
 	for _, timeout := range []string{"2m1ns", "3m"} {
 		rc := runRuntimeSession(context.Background(), []string{"run", "--name", "budget",
-			"--binary", path, "--ready-timeout", timeout}, io.Discard, &errs)
+			"--binary", "invalid-relative-fixture", "--ready-timeout", timeout}, io.Discard, &errs)
 		if rc != 2 || !strings.Contains(errs.String(), "--ready-timeout must be >0 and <=2m") {
 			t.Fatalf("accepted readiness budget %s: rc=%d %s", timeout, rc, errs.String())
 		}
