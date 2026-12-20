@@ -41,6 +41,11 @@ func TestMdevMainIsolatesDeveloperEnvironment(t *testing.T) {
 	lspTestFile(t, config, fmt.Sprintf(`{"core":%q}`, core), 0600)
 	lspTestFile(t, filepath.Join(core, "build.debug", "movian"),
 		"#!/bin/sh\nprintf 'launched\\n' >\"$MDEV_TEST_MAIN_PATH\"\nexit 0\n", 0700)
+	for _, dir := range []string{"res", "glwskins"} {
+		if err := os.Mkdir(filepath.Join(core, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, from := range []string{"sdk config", "environment"} {
 		t.Run(from, func(t *testing.T) {
 			coreEnv := ""
