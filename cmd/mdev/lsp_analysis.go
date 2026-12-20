@@ -214,7 +214,7 @@ func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFu
 }
 
 func (s *lspServer) editorTokens(d lspDocument) []lspToken {
-	if a := s.analysis[d.URI]; a != nil {
+	if a := s.analysis[d.URI]; a != nil && a.published == a.generation {
 		return a.tokens
 	}
 	return nil
@@ -342,6 +342,11 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 	}
 	name := snap.Name()
 	defer os.Remove(name)
+	canonical, _ := filepath.EvalSymlinks(name)
+	fromSnapshot := func(raw string) bool {
+		p := c.reportedPath(raw)
+		return raw == filepath.Base(name) || p == name || (canonical != "" && p == canonical)
+	}
 	_, err = snap.WriteString(text)
 	closeErr := snap.Close()
 	if err == nil {
@@ -364,8 +369,8 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 		(check.OK == nil || !*check.OK) && check.Line != nil && strings.TrimSpace(check.Error) != "":
 		msg := strings.ReplaceAll(check.Error, name, path)
 		uri, contents, line := d.URI, d.Text, *check.Line-1
-		if check.File != "" && c.reportedPath(check.File) != name {
-			p := lspConfined(c.reportedPath(check.File), c.root, c.skin)
+		if check.File != "" && !fromSnapshot(check.File) {
+			p := c.includedDiagnosticPath(check.File, path)
 			b, err := lspReadRegular(p, lspSourceLimit)
 			if p != "" && err == nil {
 				uri, contents = lspURI(p), string(b)
@@ -391,7 +396,7 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 		var parsed struct{ Tokens []lspToken }
 		if err == nil && json.Unmarshal(data, &parsed) == nil && parsed.Tokens != nil {
 			result.tokens = slices.DeleteFunc(parsed.Tokens, func(tok lspToken) bool {
-				return c.reportedPath(tok.File) != name
+				return !fromSnapshot(tok.File)
 			})
 			for i := range result.tokens {
 				result.tokens[i].File = path
@@ -421,6 +426,19 @@ func (c lspAnalysisConfig) reportedPath(path string) string {
 		path = filepath.Join(c.core, filepath.FromSlash(path))
 	}
 	return filepath.Clean(path)
+}
+
+func (c lspAnalysisConfig) includedDiagnosticPath(raw, document string) string {
+	candidates := []string{c.reportedPath(raw)}
+	if !filepath.IsAbs(raw) && !strings.Contains(raw, "://") {
+		candidates = append(candidates, filepath.Join(filepath.Dir(document), raw), filepath.Join(c.root, raw))
+	}
+	for _, candidate := range candidates {
+		if p := lspConfined(candidate, c.root, c.skin); lspRegular(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 func (s *lspServer) diagnostics(ctx context.Context, d lspDocument) []lspObj {
