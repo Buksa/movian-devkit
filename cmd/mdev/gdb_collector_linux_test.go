@@ -218,7 +218,7 @@ func TestGDBCollectorBridgeEventsAndMandatoryRateLimit(t *testing.T) {
 }
 
 const collectorFakeGDB = `
-import json, os, sys, types
+import json, os, sys, threading, time, types
 gdb = types.ModuleType("gdb")
 sys.modules["gdb"] = gdb
 breaks = {}
@@ -276,7 +276,8 @@ def execute(cmd):
             assert json.loads(f.readline())["event"] == "collector-installed"
         assert not os.path.exists("ready.json")
     elif cmd == "continue":
-        assert os.path.exists("ready.json")
+        with open("ready-ack.json") as f:
+            assert json.load(f)["sessionId"] == "test-session", "continued before matching host acknowledgment"
         hit("main_init")
         for i in range(65):
             hit("hot_fn")
@@ -294,6 +295,26 @@ def execute(cmd):
 gdb.execute = execute
 with open("collector.py", "rb") as f:
     exec(compile(f.read(), "mdev-gdb-collector", "exec"), {"__name__": "mdev_gdb_collector"})
+def host_ack():
+    deadline = time.monotonic() + 1
+    while not os.path.exists("ready.json") and time.monotonic() < deadline:
+        time.sleep(0.005)
+    with open("ready.json") as f:
+        ready = json.load(f)
+    # Mismatched data must not let the inferior continue.
+    fd = os.open("ready-ack.json", os.O_CREAT|os.O_WRONLY, 0o600)
+    with os.fdopen(fd,"w") as f:
+        json.dump(dict(ready, sessionId="other-session"), f)
+    time.sleep(0.08)
+    with open("events.jsonl") as f:
+        assert not any(json.loads(line)["event"] == "enter" for line in f)
+    fd = os.open("host.ack", os.O_CREAT|os.O_WRONLY, 0o600)
+    with os.fdopen(fd,"w") as f:
+        json.dump(ready, f)
+    os.rename("host.ack", "ready-ack.json")
+h = threading.Thread(target=host_ack)
+h.start()
 commands["mdev-collector-start"].invoke("", False)
+h.join()
 commands["mdev-collector-final"].invoke("", False)
 `

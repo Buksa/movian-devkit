@@ -6,6 +6,7 @@ import gdb
 import json
 import os
 import signal
+import stat
 import time
 
 _PROTOCOL = "movian-devkit-gdb-collector-v1"
@@ -232,6 +233,26 @@ class _Collector:
             json.dump(ready, file)
             file.write("\n")
         os.rename(tmp, os.path.join(self.state, "ready.json"))
+        return ready
+
+    def wait_ack(self, ready, timeout=8.0):
+        # A host interrupted before validating our PID and tracer relationship
+        # must not leave a running child it never owned. Remain stopped until
+        # exactly this readiness record is acknowledged.
+        path = os.path.join(self.state, "ready-ack.json")
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                with os.fdopen(fd, "rb") as inp:
+                    info = os.fstat(inp.fileno())
+                    if stat.S_ISREG(info.st_mode) and info.st_mode & 0o777 == 0o600:
+                        if json.loads(inp.read(4096)) == ready:
+                            return True
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.025)
+        return False
 
     def stop(self, event):
         self.last_stop = getattr(event, "stop_signal", None)
@@ -317,7 +338,15 @@ class _Start(gdb.Command):
             gdb.events.thread_exited.connect(c.old_thread)
         c.arm(plan)
         gdb.execute("starti")
-        c.started()
+        ready = c.started()
+        if not c.wait_ack(ready):
+            problem = "no verified host acknowledgment; the inferior never continued from startup"
+            try:
+                gdb.execute("kill")
+            finally:
+                c.error(problem)
+                c.close()
+            raise gdb.GdbError(problem)
         # starti's normal internal entry trap carries no user-visible stop
         # signal. Other real signals belong to the post-run wedge controller.
         if c.last_stop is None or c.last_stop == "SIGTRAP":

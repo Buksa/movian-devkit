@@ -171,8 +171,17 @@ func collectorReady(ctx context.Context, captureDir, sessionID string, gdbPID in
 	defer tick.Stop()
 	for {
 		id, err := collectorReadIdentity(captureDir, sessionID, gdbPID, gdbStart)
+		if err == nil {
+			if err := ctx.Err(); err != nil {
+				return collectorIdentity{}, err
+			}
+			if err := collectorAcknowledge(captureDir, id); err != nil {
+				return collectorIdentity{}, fmt.Errorf("acknowledge owned stopped inferior: %w", err)
+			}
+			return id, nil
+		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return id, err
+			return collectorIdentity{}, err
 		}
 		start, _ := strconv.ParseUint(namedProcessStart(gdbPID), 10, 64)
 		if start != gdbStart {
@@ -184,6 +193,26 @@ func collectorReady(ctx context.Context, captureDir, sessionID string, gdbPID in
 		case <-tick.C:
 		}
 	}
+}
+
+// The inferior remains at starti until the host witnesses and acknowledges
+// this exact launch. On startup cancellation it can never run unowned.
+func collectorAcknowledge(captureDir string, id collectorIdentity) error {
+	data, err := json.Marshal(id)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(captureDir, "ready-ack.tmp")
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	_, writeErr := f.Write(data)
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(captureDir, "ready-ack.json"))
 }
 
 func collectorReadIdentity(captureDir, sessionID string, gdbPID int, gdbStart uint64) (collectorIdentity, error) {
