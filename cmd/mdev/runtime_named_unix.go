@@ -23,6 +23,9 @@ import (
 )
 
 type runtimeNamedState struct {
+	CollectorDir  string   `json:"collector_dir,omitempty"`
+	GDBPID        int      `json:"gdb_pid,omitempty"`
+	GDBStart      string   `json:"gdb_start,omitempty"`
 	ProcStart     string   `json:"process_start,omitempty"`
 	Witness       string   `json:"witness,omitempty"`
 	PreviewHelper string   `json:"preview_helper,omitempty"`
@@ -157,6 +160,13 @@ func runtimeNamedRead(dir string) (runtimeNamedState, error) {
 }
 
 func runtimeNamedLookup(name string) (runtimeNamedState, error) {
+	state, err := runtimeNamedPrivateLookup(name)
+	state.Witness, state.ProcStart, state.PreviewStage = "", "", ""
+	state.GDBPID, state.GDBStart = 0, ""
+	return state, err
+}
+
+func runtimeNamedPrivateLookup(name string) (runtimeNamedState, error) {
 	dir, err := runtimeNamedDir(name, false)
 	if err != nil {
 		return runtimeNamedState{}, err
@@ -166,7 +176,6 @@ func runtimeNamedLookup(name string) (runtimeNamedState, error) {
 		return state, err
 	}
 	// A persisted receipt describes startup, not current ownership.
-	state.Witness, state.ProcStart, state.PreviewStage = "", "", "" // public receipts omit private witness data
 	state.LeaseHeld, err = runtimeNamedLeaseHeld(dir)
 	return state, err
 }
@@ -276,6 +285,7 @@ func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Wri
 		}
 		state := receipt.runtimeNamedState
 		state.Witness, state.ProcStart, state.PreviewStage, state.Plugins = "", "", "", nil
+		state.GDBPID, state.GDBStart = 0, ""
 		if err = proc.Process.Release(); err != nil {
 			return err
 		}

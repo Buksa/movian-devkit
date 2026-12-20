@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-dev.13"
+const version = "0.2.0-dev.14"
 
 const usage = `mdev ` + version + `
 Usage:
@@ -29,6 +29,7 @@ Usage:
   mdev viewdoc|types|typefloor [options]
   mdev check views|js [options] [FILES...]
   mdev agent|diag|stpp|smoke|lsp|metadata [command/options]
+  mdev gdb capture|analyze|scenario [options]
   mdev x11 key|move|drag|wheel [options]
   mdev --version
 
@@ -62,6 +63,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return code
 	}
 	switch args[0] {
+	case "gdb":
+		return runGDBCommand(ctx, args[1:], stdout, stderr)
 	case "check":
 		return runCheck(ctx, args[1:], stdout, stderr)
 	case "run", "stop", "session":

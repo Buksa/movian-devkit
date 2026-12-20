@@ -2,7 +2,6 @@
 import gdb
 import json
 import os
-import signal
 import stat
 import time
 
@@ -160,6 +159,21 @@ def _dump(req):
     return response
 
 
+def _hold_unrelated_stop(pid):
+    # Leave the signal pending at the debugger. Only the launch supervisor
+    # may clean up its pinned inferior. A terminated/zombie inferior can no
+    # longer be resumed, so let GDB finish in that case.
+    try:
+        before = _proc(pid)
+        while before[1] == os.getpid() and _proc(pid) == before:
+            with open("/proc/%d/stat" % pid, "r", encoding="utf-8", errors="replace") as inp:
+                if inp.read(8192).rsplit(")", 1)[1].split()[0] in ("Z", "X"):
+                    return
+            time.sleep(0.1)
+    except (OSError, ValueError, IndexError, StopIteration):
+        return
+
+
 class MdevWedgeLoop(gdb.Command):
     def __init__(self):
         super().__init__("mdev-wedge-loop", gdb.COMMAND_DATA)
@@ -191,16 +205,9 @@ class MdevWedgeLoop(gdb.Command):
                     return
                 continue
             if stop == "SIGSTOP":
-                # Preserve unrelated stops without waiting in a resume loop.
-                if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
-                    fd = os.pidfd_open(pid)
-                    try:
-                        gdb.execute("detach")
-                        signal.pidfd_send_signal(fd, signal.SIGSTOP)
-                    finally:
-                        os.close(fd)
-                else:
-                    gdb.execute("signal SIGSTOP")
+                # Never detach (which can resume a stopped inferior) or
+                # suppress a stop not proven to come from this request.
+                _hold_unrelated_stop(pid)
                 return
             if stop and stop.startswith("SIG") and stop[3:].isalnum():
                 gdb.execute("signal " + stop)

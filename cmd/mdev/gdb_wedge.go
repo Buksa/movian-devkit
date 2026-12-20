@@ -27,5 +27,5 @@ type gdbWedgeResult struct {
 	ThreadCount int    `json:"thread_count"`
 	TargetAlive bool   `json:"target_alive"`
 	StillTraced bool   `json:"still_traced"`
-	Released    bool   `json:"debugger_released"`
+	Released    bool   `json:"capture_released"`
 }

@@ -18,11 +18,11 @@ automation off the old tool just because the Go command has the same name.
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Verified reload uses the C/Go log delta, not an action correlation ID. Preview requires the JS helper already loaded; no implicit install. |
 | GLW | Named and attached `preview`, recursive offline `check views` with deduplicated include diagnostics | Confirm named preview on M7, including GLW assets, and verify remote shared paths before claiming support. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
-| Smoke | Named auto-start/reuse, parked-popup teardown, verified JS/GLW reload and all eight Python definitions | Live M7 pass/fail comparison, Go-specific trace/evidence differences, exact Python reports and GDB wedge collection. |
+| Smoke | Named auto-start/reuse, GLW/JS verification and all eight definitions; private failure transcript, bounded log/state and owned-only optional Linux GDB dump | Live M7 and Movian Go pass/fail comparison, exact Python reports and real GDB wedge behavior remain unverified. |
 | X11 helpers | `x11 key/move/drag/wheel` with xdotool on a chosen local X11 display | Optional xdotool backend (not bundled); not a generic Wayland/Win/macOS input backend. |
 | Language server / JavaScript | Native full-sync `lsp --stdio` with asynchronous analysis, dependency invalidation, included-file diagnostics and editor features; framed `lsp doctor`; offline `check js` | C analyzer/generated metadata remain external. Doctor output and checks are not Python-identical; no generator freshness, TypeScript or runtime engine equivalence check. |
 | Metadata | `metadata verify --artifacts DIR` | This checks finished artifacts only. No source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration yet. |
-| Embedded GDB helpers | Not ported | GDB's embedded Python scripts/debugger orchestration are a separate remaining family used by collector-enabled legacy runs. |
+| GDB lifecycle | Go host and offline JSONL analyzer; optional new GDB-embedded Python bridge for Linux capture/owned wedge; one S3/S4 driver | Requires external Python-enabled GDB, symbols and C inventory for launch-attached capture. No debugger on other hosts, no Python scenario runner parity, no live runtime GDB attestation. |
 
 ## Quick checks
 
@@ -785,3 +785,111 @@ framing mutations also failed their respective cases.
   on **M7 and Movian Go** and inspect the screenshot for both a known
   visible label and the relative asset; route acceptance alone does not
   count as a rendering pass.
+
+## Changes (0.2.0-dev.14)
+
+### LSP review follow-ups
+
+- Cache stat keys include change time on Unix (platform fields differ).
+  A same-size write with restored mtime or a reused inode does not preserve
+  stale content. A just-read mtime within two seconds is treated as racy and
+  rechecked at the next poll. Other hosts keep their portable file identity
+  plus the racy-mtime rule.
+- Sweep tests now age the symlink itself and put an old generated-looking
+  snapshot behind a symlinked directory. Neither link nor target is swept.
+- The backoff ceiling is eight seconds. While waiting, the usual 1.5-second
+  poll remembers observed shared and include marks; changes to those marks
+  interrupt backoff. Dependencies beyond the graph's scan bounds can still
+  wait for a normal retry. These are scheduling bounds, not a guarantee on
+  queue time or analyzer execution.
+
+### Optional GDB diagnostics
+
+- The host is Go. It uses a narrowly scoped, newly authored Python bridge
+  inside external GDB, compatible with the [pinned C inventory and event
+  workflow](https://github.com/Buksa/movian/tree/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/gdb).
+  It does not run a Python CLI, use local GDB startup scripts, change ptrace
+  sysctls, or execute a scenario script on a debugger thread. Normal mdev
+  and editor commands do not depend on GDB or Python.
+- `mdev gdb capture` starts a new named Linux C session under GDB using
+  the existing private profile and ownership lease. The helper arms
+  inventory-selected non-stopping probes (including mandatory ones), holds
+  the inferior pre-main until its exact pidfd is pinned and acknowledged,
+  and records bounded thread/arguments/stack observations, bound/unbound
+  probes, rate-limit markers, debugger/inferior exits and emergency-eject
+  evidence. An unacknowledged inferior does not continue into the program.
+- `mdev gdb analyze` validates one ordered JSONL run and emits a native JSON
+  report with init/fini order, debugger-observed thread events, graph evidence
+  classes and resource comparisons correlated by context. Missing/unbound
+  or rate-limited evidence cannot prove balance. Exit status zero means a
+  report was generated, not that balance was proved. Mermaid rendering
+  and exact Python output/JSON shape are not reproduced.
+- `mdev gdb scenario s3|s4` owns a fresh name, drives verified HTTP
+  reload/Quit outside GDB, and requires ordered current-run probes, natural
+  inferior and debugger success, and release of original ownership. S3
+  also requires the reference plugin's fresh reload marker. It does not
+  stop or restart a previously running named session.
+- Failing smoke saves a private bounded artifact bundle (path on stderr):
+  step transcript, log tail, witnessed state, dump/result when applicable
+  and final ownership observation after permitted cleanup. The original
+  step JSON and exit-code distinctions are preserved. A configured
+  remote target never acquires a local PID. An existing non-collector
+  instance is not reactively attached or stopped.
+- Collector requests use the already attached debugger and match the
+  private session, request and sender IDs, GDB and inferior birth times,
+  tracer relation and confined output. Only a matching fresh requested
+  SIGSTOP is resumed without delivery. An unrelated SIGSTOP remains
+  pending in GDB; real crash and other stop signals are not silently
+  suppressed. Attach failure cannot fall through to a second debugger.
+  For other sessions started by this smoke, reactive capture is bounded
+  best effort; Go and GDB revalidate the original identity before attach
+  and GDB revalidates before reading frames. Linux's GDB/ptrace attach uses
+  numeric PIDs, not a pidfd attach API. Missing or failing debugger, timeout,
+  zero frames, stale PID and exited process are explicit outcomes, not
+  fabricated backtraces. Copy any bundle you need before the OS cleans temp.
+- Linux requires working pidfds for launch ownership and attached capture.
+  Linux reactive capture uses Python-enabled GDB for the identity check.
+  macOS, FreeBSD and Windows builds support offline analysis, not live
+  collector/attach. The frozen legacy scripts and external manual crash
+  diagnosis remain available separately. No .d.ts, metadata, preview,
+  runtime-oracle or packaging workflow was ported in this round.
+
+### Dev.14 regressions
+
+| Behavior | Test | Failure guarded against |
+| --- | --- | --- |
+| Stat freshness and racy mtime | `TestLSPCacheRehashesRacyMtime`, `TestLSPCacheCtimeDetectsRestoredMtime`, `TestLSPCacheCtimeDetectsReusedInode` | Restore or inode reuse hides changed bytes; a recent mtime skips revalidation. |
+| LSP retry interruption and symlink sweep | `TestLSPFileMarksResetPersistentBackoff`, `TestLSPSnapshotSweepAndWatchExclusion` | Input changes wait out stale backoff; old symlink disappears or its directory target is traversed. |
+| C launch, readiness and probe coverage | `TestGDBCollectorInventoryAndLaunchCommand`, `TestGDBCollectorReadinessRejectsForeignTracerAndReusedPID`, `TestGDBCollectorBridgeEventsAndMandatoryRateLimit`, `TestGDBCollectorBridgeKillsStoppedInferiorWithoutAck`, `TestGDBCaptureMissingDebuggerDoesNotStartInferior` | Mandatory probes are lost, trace hooks stop execution, bogus identity or ACK opens an inferior, or missing GDB starts a normal process as if capture worked. |
+| JSONL analysis | `TestGDBAnalyzeOrderedLifecycleAndBalance`, `TestGDBAnalyzeNonVacuousBalance`, `TestGDBAnalyzeRejectsInvalidOrMixedRuns` | Wrong lifecycle order, mixed evidence or unrelated/absent resource events give a false balance. |
+| Historical S3/S4 | `TestGDBScenarioRequiresFreshOrderedEvidence`, `TestGDBScenarioFixtureMarkerIsExact`, `TestGDBScenarioLeavesExistingSessionUntouched`, `TestGDBScenarioPIDWitnessDistinguishesReuse` | Stale or unordered probe data, missing marker, forced/signal/debugger exit or still-owned PID can pass; a foreign or existing instance is changed. |
+| Capture protocol and stop signals | `TestGDBWedgeCollectorMatchedRequest`, `TestGDBWedgeCollectorRejectsStaleIdentitiesAndPaths`, `TestGDBWedgeBridgeRejectsUnmatchedRequests`, `TestGDBWedgeBridgePreservesSignals` | Stale/replayed identity or escaping output is accepted; unrequested SIGSTOP or crash evidence is suppressed. |
+| Reactive capture and smoke ownership | `TestGDBWedgeReactiveObservations`, `TestSmokeOwnedFailureCapturesBeforeCleanup`, `TestSmokeConfiguredFailureDoesNotLaunchDebugger`, `TestSmokeNamedAutoStart` | Missing, refused, failed, timed-out or empty debugger is a false success; stack capture runs after cleanup; configured or pre-existing process gets attached or stopped. |
+
+### Verification and owner re-run
+
+- Go **1.23.12** on Linux amd64: `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, `go build ./cmd/mdev`. Four release builds
+  use `CGO_ENABLED=0`, `-trimpath` and `-ldflags='-s -w'`:
+  `linux/amd64 → mdev-linux-amd64`, `darwin/arm64 → mdev-darwin-arm64`,
+  `windows/amd64 → mdev-windows-amd64.exe`,
+  `freebsd/amd64 → mdev-freebsd-amd64`. Non-Linux outputs were not run.
+- Deterministic process, protocol and embedded-API fixtures test these
+  paths without starting Movian. Real GDB is not established by those
+  tests. On the owner's **Linux C/M7 development build**, verify a
+  Python-enabled debugger, symbol/inventory resolution before `main_init`,
+  S3 fresh plugin reload, S4 natural exit and lease release. Intentionally
+  wedge only a fresh disposable collector fixture, check matched
+  request/resume and nonempty real frames (if available), and check a
+  separate deliberate crash signal is preserved. A stripped M7 build may
+  not bind mandatory probes and must not count as full evidence.
+- On **Movian Go**, run the existing named smoke against a disposable
+  instance and check the non-collector failure bundle with and without
+  GDB permissions. Do not use the C inventory/collector for Go. On both
+  runtimes preview remains unmodified; inspect a fresh screenshot for the
+  known label and relative asset instead of counting accepted navigation
+  as proof of rendering.
+- In the editor, save a changed include while a parent is retrying. Known
+  marks are checked on the 1.5-second poll plus worker time; a file outside
+  the bounded dependency walk can wait for the capped eight-second retry,
+  plus queue and analyzer time.

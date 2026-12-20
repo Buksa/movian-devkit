@@ -388,6 +388,14 @@ func gdbWedgeAttached(ctx context.Context, stateDir string, t gdbWedgeTarget, op
 }
 
 func gdbWedgePin(pid int) (func() error, func(), error) {
+	send, closeFD, err := gdbPinOwnedPID(pid)
+	if err != nil {
+		return nil, nil, err
+	}
+	return func() error { return send(syscall.SIGSTOP) }, closeFD, nil
+}
+
+func gdbPinOwnedPID(pid int) (func(syscall.Signal) error, func(), error) {
 	// Linux pidfd system calls are assigned consecutively in the generic,
 	// x86, and PowerPC tables; MIPS uses ABI-specific base offsets.
 	var open, send uintptr = 434, 424
@@ -403,8 +411,8 @@ func gdbWedgePin(pid int) (func() error, func(), error) {
 	if errno != 0 {
 		return nil, nil, errno
 	}
-	return func() error {
-		_, _, e := syscall.Syscall6(send, fd, uintptr(syscall.SIGSTOP), 0, 0, 0, 0)
+	return func(sig syscall.Signal) error {
+		_, _, e := syscall.Syscall6(send, fd, uintptr(sig), 0, 0, 0, 0)
 		if e != 0 {
 			return e
 		}

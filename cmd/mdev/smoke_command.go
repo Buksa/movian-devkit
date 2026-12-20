@@ -201,7 +201,11 @@ func smokeDefinitions(dirs []string) ([]smokeDef, error) {
 	return out, nil
 }
 
-type smokeLaunch struct{ core, binary, config, target string }
+type smokeLaunch struct {
+	core, binary, config, target string
+	collector                    bool
+	debugger                     string
+}
 
 type smokeRunner struct {
 	c               client
@@ -495,9 +499,14 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if len(args) == 0 || args[0] != "smoke" {
 		return 0, false
 	}
-	fail := func(code int, e error) (int, bool) { fmt.Fprintln(stderr, "mdev smoke:", e); return code, true }
+	var failureReason string
+	fail := func(code int, e error) (int, bool) {
+		failureReason = e.Error()
+		fmt.Fprintln(stderr, "mdev smoke:", e)
+		return code, true
+	}
 	if len(args) < 2 || args[1] == "--help" || args[1] == "-h" {
-		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--core DIR] [--binary FILE | --launch-target NAME] [--allow-ui-actions] [--log-file FILE] [--out-dir DIR] [--json]")
+		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--core DIR] [--binary FILE | --launch-target NAME] [--allow-ui-actions] [--gdb-collector] [--gdb FILE] [--log-file FILE] [--out-dir DIR] [--json]")
 		if len(args) < 2 {
 			return 2, true
 		}
@@ -527,6 +536,8 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		fs.StringVar(&launch.binary, "binary", "", "absolute binary for named auto-start")
 		fs.StringVar(&launch.config, "launch-config", "", "registry for named auto-start")
 		fs.StringVar(&launch.target, "launch-target", "", "registry target for named auto-start")
+		fs.BoolVar(&launch.collector, "gdb-collector", false, "launch a new named C session under optional Linux GDB")
+		fs.StringVar(&launch.debugger, "gdb", "", "explicit GDB executable for a named owned run")
 		logPath = fs.String("log-file", "", "local runtime log")
 		outDir = fs.String("out-dir", "", "existing directory for PNGs")
 		allow = fs.Bool("allow-ui-actions", false, "allow UI changes on the explicitly configured test instance")
@@ -583,7 +594,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		smokeOrderSuite(selected)
 	}
 	named := selection.session != ""
-	if !named && (launch.binary != "" || launch.target != "" || launch.config != "") {
+	if !named && (launch.binary != "" || launch.target != "" || launch.config != "" || launch.collector || launch.debugger != "") {
 		return fail(2, errors.New("launch options require --name"))
 	}
 	if launch.config != "" && launch.target == "" {
@@ -639,23 +650,42 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			}
 		}
 	}
+	var cleanup func() error
+	var diagnosis smokeDiagnosticTarget
+	results := []smokeResult{}
+	defer func() {
+		var bundle *smokeFailureBundle
+		outcome := "not owned by this smoke; left running"
+		if code != 0 {
+			// Capture while the failed runtime is still owned, but never
+			// reattach in order to retrieve a stack after stopping it.
+			bundle = smokeCollectFailure(stderr, t, diagnosis, cleanup != nil, *logPath, results, failureReason, gdbWedgeCapture)
+		}
+		if cleanup != nil {
+			if err := cleanup(); err != nil {
+				outcome = err.Error()
+				fmt.Fprintln(stderr, "mdev smoke: could not stop the session this smoke started:", err)
+				if code == 0 {
+					code = 2
+				}
+			} else {
+				outcome = "owned cleanup completed"
+			}
+		}
+		if bundle == nil && code != 0 {
+			// Cleanup itself failed after a passing run; save the evidence
+			// but do not try a second capture after cleanup has begun.
+			bundle = smokeCollectFailure(stderr, t, smokeDiagnosticTarget{}, cleanup != nil, *logPath, results,
+				"normal smoke steps passed; owned cleanup failed", gdbWedgeCapture)
+		}
+		smokeFinishFailure(stderr, bundle, code, outcome, diagnosis)
+	}()
 	if named {
 		plugins, err := smokeRequiredPlugins(selected)
 		if err != nil {
 			return fail(2, err)
 		}
-		var cleanup func() error
-		t, cleanup, e = smokeNamedSession(ctx, selection, launch, plugins)
-		if cleanup != nil {
-			defer func() {
-				if err := cleanup(); err != nil {
-					fmt.Fprintln(stderr, "mdev smoke: could not stop the session this smoke started:", err)
-					if code == 0 {
-						code = 2
-					}
-				}
-			}()
-		}
+		t, cleanup, e = smokeNamedSession(ctx, selection, launch, plugins, &diagnosis)
 		if e != nil {
 			return fail(2, e)
 		}
@@ -692,7 +722,6 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		reloadPlugins = append(reloadPlugins, t.PreviewHelper)
 	}
 	r := smokeRunner{c: c, t: t.target, logPath: *logPath, outDir: *outDir, selection: selection, reloadPlugins: reloadPlugins}
-	results := []smokeResult{}
 	exit := 0
 outer:
 	for _, d := range selected {

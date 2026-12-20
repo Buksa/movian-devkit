@@ -7,6 +7,6 @@ import (
 	"errors"
 )
 
-func smokeNamedSession(context.Context, attachOptions, smokeLaunch, []string) (attachedTarget, func() error, error) {
+func smokeNamedSession(context.Context, attachOptions, smokeLaunch, []string, *smokeDiagnosticTarget) (attachedTarget, func() error, error) {
 	return attachedTarget{}, nil, errors.New("named smoke sessions are unavailable on this platform; use an explicit witnessed target")
 }

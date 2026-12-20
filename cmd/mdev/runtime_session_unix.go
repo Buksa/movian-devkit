@@ -17,6 +17,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -104,6 +106,9 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	selected := f.String("target", "", "target whose configured binary may be launched")
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	name := f.String("name", "", "named background session")
+	useCollector := f.Bool("gdb-collector", false, "launch the owned named C runtime under optional Linux GDB")
+	gdbPath := f.String("gdb", "", "explicit GDB executable for --gdb-collector")
+	gdbCategories := f.String("gdb-categories", "", "comma-separated lifecycle probe categories")
 	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session UI readiness budget (up to 2m)")
 	noPreviewHelper := f.Bool("no-preview-helper", false, "do not load the embedded viewpreview helper")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
@@ -162,6 +167,13 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		return fail(e)
 	}
 	*binary = resolved
+	if *useCollector {
+		if runtime.GOOS != "linux" || *name == "" || standaloneGo || *core == "none" {
+			return fail(errors.New("--gdb-collector requires Linux and a named, owned C Movian session"))
+		}
+	} else if *gdbPath != "" || *gdbCategories != "" {
+		return fail(errors.New("--gdb and --gdb-categories require --gdb-collector"))
+	}
 	warnings := errs
 	if namedOwner {
 		// The parent has already reported warnings; this pipe only carries
@@ -357,6 +369,23 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		argv = append(argv, f.Arg(0))
 	}
 	process := exec.Command(*binary, argv...)
+	var collectorDir, debuggerStart string
+	var debuggerPID int
+	if *useCollector {
+		reference, _, err := resolveCore(workdir)
+		if err != nil || !regularCoreFile(reference, "support/devtools/gdb/inventory.json") {
+			return fail(errors.New("--gdb-collector requires a C checkout with support/devtools/gdb/inventory.json"))
+		}
+		collectorDir, err = os.MkdirTemp(root, "collector-")
+		if err != nil {
+			return fail(err)
+		}
+		process, err = collectorCommand(*gdbPath, reference, collectorDir, witness,
+			append([]string{*binary}, argv...), *gdbCategories)
+		if err != nil {
+			return fail(fmt.Errorf("lifecycle collector: %w", err))
+		}
+	}
 	process.Dir = workdir
 	process.Stdout, process.Stderr = logFile, logFile
 	// Separate group so terminal Ctrl-C reaches this supervisor once, which
@@ -375,13 +404,91 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		return fail(e)
 	}
 	var procStart string
+	pid := process.Process.Pid
 	if namedOwner {
-		// Sample while our child is still unreaped, so Linux cannot
-		// recycle its PID before we record the original birth time.
-		procStart = namedProcessStart(process.Process.Pid)
+		procStart = namedProcessStart(pid)
 	}
+	// Track the exact GDB child separately from the inferior it launched.
+	// The ordinary path still signals only exec.Cmd's direct child.
 	wait := make(chan error, 1)
-	go func() { wait <- process.Wait() }()
+	waitDone := make(chan struct{})
+	go func() {
+		err := process.Wait()
+		if collectorDir != "" {
+			status := struct {
+				ExitCode int    `json:"exitCode"`
+				Signal   string `json:"signal,omitempty"`
+				Session  string `json:"sessionId"`
+			}{ExitCode: -1, Session: witness}
+			if process.ProcessState != nil {
+				status.ExitCode = process.ProcessState.ExitCode()
+				if ws, ok := process.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+					status.Signal = ws.Signal().String()
+				}
+			}
+			if raw, enc := json.Marshal(status); enc == nil {
+				if e := runtimeNamedAtomic(collectorDir, "collector-exit.json", raw); e != nil && err == nil {
+					err = fmt.Errorf("retain GDB exit evidence: %w", e)
+				}
+			}
+		}
+		close(waitDone)
+		wait <- err
+	}()
+	var inferiorSignal func(syscall.Signal) error
+	var closeInferior func()
+	signalInferior := func(sig syscall.Signal) error {
+		if inferiorSignal == nil {
+			if collectorDir != "" {
+				return errors.New("collector did not establish inferior ownership")
+			}
+			return process.Process.Signal(sig)
+		}
+		if procStart == "" || namedProcessStart(pid) != procStart {
+			return os.ErrProcessDone
+		}
+		return inferiorSignal(sig)
+	}
+	if collectorDir != "" {
+		defer func() {
+			// Error returns and interrupted startup clean up the witnessed
+			// inferior (if known), and only this GDB exec.Cmd. Never signal
+			// a PID learned solely from an unverified control file.
+			delay := 10 * time.Second // allow unacknowledged pre-main bridge to reap its own inferior
+			if inferiorSignal != nil {
+				_ = signalInferior(syscall.SIGKILL)
+				closeInferior()
+				delay = time.Second
+			}
+			select {
+			case <-waitDone:
+			case <-time.After(delay):
+				_ = process.Process.Kill()
+				<-waitDone
+			}
+		}()
+		readyCtx, cancel := context.WithTimeout(ctx, min(*readyTimeout, 8*time.Second))
+		identity, err := collectorReady(readyCtx, collectorDir, witness, pid)
+		cancel()
+		if err != nil {
+			return fail(fmt.Errorf("GDB did not establish an owned inferior; inspect %s: %w", log, err))
+		}
+		wantStart := strconv.FormatUint(identity.InferiorStart, 10)
+		send, closeFD, err := gdbPinOwnedPID(identity.InferiorPID)
+		if err != nil {
+			return fail(fmt.Errorf("GDB collector needs a working Linux pidfd for its inferior: %w", err))
+		}
+		if identity.GDBPID != pid || identity.InferiorStart == 0 || identity.GDBStart == 0 ||
+			namedProcessStart(identity.InferiorPID) != wantStart || strconv.FormatUint(identity.GDBStart, 10) != procStart {
+			closeFD()
+			return fail(errors.New("GDB/inferior identity changed after readiness"))
+		}
+		debuggerPID, debuggerStart = pid, procStart
+		inferiorSignal, closeInferior, pid, procStart = send, closeFD, identity.InferiorPID, wantStart
+		if err := collectorAcknowledge(collectorDir, identity); err != nil {
+			return fail(fmt.Errorf("acknowledge pinned GDB inferior: %w", err))
+		}
+	}
 	request := make(chan net.Conn, 1)
 	closed := make(chan struct{})
 	defer close(closed)
@@ -408,13 +515,13 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	}()
 	status := 0
 	if namedOwner {
-		s := runtimeNamedState{ProcStart: procStart, Witness: witness, Plugins: plugins, PreviewHelper: helper, PreviewStage: previewStage, MovianGo: standaloneGo, Name: *name, Profile: persistent, Log: log, Socket: socket, PID: process.Process.Pid, Started: true, LeaseHeld: true}
+		s := runtimeNamedState{CollectorDir: collectorDir, GDBPID: debuggerPID, GDBStart: debuggerStart, ProcStart: procStart, Witness: witness, Plugins: plugins, PreviewHelper: helper, PreviewStage: previewStage, MovianGo: standaloneGo, Name: *name, Profile: persistent, Log: log, Socket: socket, PID: pid, Started: true, LeaseHeld: true}
 		readyCtx, cancel := context.WithTimeout(ctx, *readyTimeout)
 		defer cancel()
 		tick := time.NewTicker(100 * time.Millisecond)
 	waitPort:
 		for {
-			s.Port = runtimeNamedPort(readyCtx, log, process.Process.Pid)
+			s.Port = runtimeNamedPort(readyCtx, log, pid)
 			if s.Port > 0 {
 				break
 			}
@@ -473,7 +580,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			if status == 0 && stopConn == nil {
 				// A vanished caller must not tear down the owned runtime.
 				private := s
-				private.ProcStart, private.Plugins, private.PreviewStage = "", nil, ""
+				private.Plugins, private.PreviewStage = nil, ""
 				_ = encode(receipt, io.Discard, runtimeNamedReceipt{runtimeNamedState: private, Control: descriptor})
 			}
 		}
@@ -491,7 +598,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 				go func(state runtimeNamedState) {
 					defer close(done)
 					for runtimeSleep(portCtx, 500*time.Millisecond) == nil {
-						state.Port = runtimeNamedPort(portCtx, log, process.Process.Pid)
+						state.Port = runtimeNamedPort(portCtx, log, state.PID)
 						if state.Port > 0 {
 							_ = runtimeNamedSave(root, state)
 							return
@@ -515,16 +622,30 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		case stopConn = <-request:
 		}
 	}
-	if e = process.Process.Signal(os.Interrupt); e != nil && !errors.Is(e, os.ErrProcessDone) {
+	if e = signalInferior(syscall.SIGINT); e != nil && !errors.Is(e, os.ErrProcessDone) {
 		status = fail(e)
 	}
 	select {
 	case <-wait:
+		if collectorDir != "" && namedProcessStart(pid) == procStart {
+			_ = signalInferior(syscall.SIGKILL)
+			return fail(errors.New("GDB exited before its owned inferior was confirmed gone"))
+		}
 		stopOK = status == 0
 		return status
 	case <-time.After(5 * time.Second):
-		_ = process.Process.Kill()
+		_ = signalInferior(syscall.SIGKILL)
+		if collectorDir != "" {
+			select {
+			case <-waitDone:
+			case <-time.After(2 * time.Second):
+				_ = process.Process.Kill()
+			}
+		}
 		<-wait
+		if collectorDir != "" && namedProcessStart(pid) == procStart {
+			return fail(errors.New("GDB stopped but its owned inferior was not confirmed gone"))
+		}
 		stopOK = status == 0
 		return status
 	}

@@ -145,7 +145,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.13)
+## Native port preview (0.2.0-dev.14)
 
 The Go binary includes native runtime control, diagnostics, STPP, GLW
 preview, smoke scenarios, offline source checks, and a language server. It does
@@ -174,6 +174,36 @@ references do not trigger `mdev watch`. JS diagnostics come from the C
 analyzer's Duktape compiler, not Movian Go's JS runtime. The doctor checks
 the analyzer build and the native editor protocol; it does not regenerate
 or verify the freshness of generated metadata or TypeScript declarations.
+
+### Optional GDB lifecycle diagnostics (Linux)
+
+Ordinary commands, the editor and offline trace analysis do not require GDB
+or Python. Launch-attached lifecycle capture uses an external
+**Python-enabled GDB**, Linux procfs/pidfds, and a symbolized **C Movian**
+binary with its checkout's `support/devtools/gdb/inventory.json`. Go
+supervises the owned instance; the embedded Python bridge runs only inside
+GDB. No ptrace sysctl is changed.
+
+```sh
+mdev gdb capture --name lscapture --core /checkout/movian
+mdev session --name lscapture   # collector_dir contains events.jsonl
+mdev stop --name lscapture
+mdev gdb analyze --core /checkout/movian /path/to/collector_dir/events.jsonl
+
+mdev gdb scenario s3 --name reload-test --core /checkout/movian
+mdev gdb scenario s4 --name quit-test --core /checkout/movian
+```
+
+S3 reloads the test plugin and requests Quit; S4 checks natural shutdown. Use
+unused names. Offline analysis returns a JSON evidence report; exit zero
+means it parsed, not that resource balance was proven. Missing evidence is
+reported as indeterminate. For an owned failed smoke, see the private bundle
+path on stderr. `smoke run ... --gdb-collector` starts C under the collector
+when the name is unused; `--gdb FILE` selects an explicit debugger for an owned
+run. Launch-attached capture does not fall back to a second debugger.
+Existing sessions are not stopped by smoke. GDB capture and scenarios are
+not supported on macOS, Windows or FreeBSD; offline `analyze` works there.
+Manual diagnosis of crashes remains a separate GDB workflow.
 
 ### Named background sessions (Unix)
 

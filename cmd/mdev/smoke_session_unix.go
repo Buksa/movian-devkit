@@ -29,13 +29,22 @@ func smokeNamedLive(name string) (bool, error) {
 	return false, err
 }
 
-func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch, plugins []string) (attachedTarget, func() error, error) {
+func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch, plugins []string, diagnosis *smokeDiagnosticTarget) (attachedTarget, func() error, error) {
 	live, err := smokeNamedLive(a.session)
 	if err != nil {
 		return attachedTarget{}, nil, err
 	}
 	if live {
 		t, err := a.resolve(ctx)
+		if err == nil {
+			s, e := runtimeNamedPrivateLookup(a.session)
+			if e == nil && s.Witness == t.sessionWitness {
+				*diagnosis = smokeNamedDiagnostic(s, options.debugger)
+				if options.collector && !diagnosis.gdb.Collector {
+					return t, nil, errors.New("existing named session is not a collector; it was left running; use a fresh --name")
+				}
+			}
+		}
 		return t, nil, err
 	}
 	// Resolve the launcher using the same rules as run. A C checkout can
@@ -45,6 +54,12 @@ func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch
 		return attachedTarget{}, nil, err
 	}
 	args := []string{"run", "--name", a.session}
+	if options.collector {
+		args = append(args, "--gdb-collector")
+		if options.debugger != "" {
+			args = append(args, "--gdb", options.debugger)
+		}
+	}
 	if goRuntime {
 		args = append(args, "--core", "none")
 	} else if options.core != "" {
@@ -68,6 +83,7 @@ func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch
 	code := runRuntimeSessionWithReceipt(ctx, args, io.Discard, &diagnostics, &receipt)
 	var cleanup func() error
 	if receipt.Witness != "" {
+		*diagnosis = smokeNamedDiagnostic(receipt.runtimeNamedState, options.debugger)
 		cleanup = func() error {
 			// Never stop by looking up a live name. If it now refers to a
 			// different session, leave it alone; if ours remains, the
@@ -98,4 +114,31 @@ func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch
 		err = errors.New("smoke session changed after startup; refusing to use the replacement")
 	}
 	return t, cleanup, err
+}
+
+func smokeNamedDiagnostic(s runtimeNamedState, debugger string) smokeDiagnosticTarget {
+	marked := s.CollectorDir != "" || s.GDBPID != 0 || s.GDBStart != ""
+	controlDir := filepath.Dir(s.Socket)
+	if marked {
+		controlDir = s.CollectorDir
+	}
+	return smokeDiagnosticTarget{
+		stateDir: controlDir, logPath: s.Log,
+		gdb: gdbWedgeTarget{
+			PID: s.PID, Start: s.ProcStart, Collector: marked, SessionID: s.Witness,
+			GDBPID: s.GDBPID, GDBStart: s.GDBStart, Debugger: debugger,
+		},
+		verify: func() error {
+			now, err := runtimeNamedPrivateLookup(s.Name)
+			if err != nil {
+				return err
+			}
+			if !now.LeaseHeld || !now.Started || s.Witness == "" || now.Witness != s.Witness ||
+				now.PID != s.PID || now.ProcStart != s.ProcStart || now.CollectorDir != s.CollectorDir ||
+				now.GDBPID != s.GDBPID || now.GDBStart != s.GDBStart {
+				return errors.New("named diagnostic session has lost its original ownership witness")
+			}
+			return nil
+		},
+	}
 }

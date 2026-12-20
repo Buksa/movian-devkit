@@ -289,15 +289,13 @@ for sig, expected in [('SIGSEGV','signal SIGSEGV'),('SIGABRT','signal SIGABRT'),
     g.events.stop.cb(types.SimpleNamespace(stop_signal=sig))
     controller.invoke('',False)
     assert commands[-1]==expected, commands
-os.pidfd_open=lambda pid: 55
-os.close=lambda fd:None
-signal.pidfd_send_signal=lambda fd, sig:commands.append((fd,sig))
+namespace['_hold_unrelated_stop'] = lambda pid:commands.append(('held',pid))
 for sender in [10,99]:
     state.pid=123
     g.parse_and_eval=lambda expr: sender
     g.events.stop.cb(types.SimpleNamespace(stop_signal='SIGSTOP'))
     controller.invoke('',False)
-    assert commands[-2:]==['detach',(55,signal.SIGSTOP)], commands
+    assert commands[-1]==('held',123) and 'detach' not in commands, commands
 `
 	cmd := exec.Command(python, "-c", code, bridge)
 	if b, err := cmd.CombinedOutput(); err != nil {
