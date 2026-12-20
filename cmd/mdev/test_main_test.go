@@ -58,7 +58,10 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, "mdev package cleanup:", err)
 			code = 1
 		}
-		reapTestProcesses()
+		if err := reapTestProcesses(); err != nil {
+			fmt.Fprintln(os.Stderr, "mdev package cleanup:", err)
+			code = 1
+		}
 		return code
 	}())
 }

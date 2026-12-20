@@ -25,14 +25,26 @@ func testProcessSetup() error {
 	return nil
 }
 
-func reapTestProcesses() {
+func reapTestProcesses() error {
 	// All explicit exec.Cmd.Wait calls have completed before this final
-	// sweep. Only zombies adopted by this test runner can remain.
+	// sweep. A killed fixture can lose its environ before reaching zombie
+	// state, so allow the kernel time to finish and make it waitable.
+	deadline := time.Now().Add(2 * time.Second)
 	for {
 		pid, err := syscall.Wait4(-1, nil, syscall.WNOHANG, nil)
-		if err != nil || pid <= 0 {
-			return
+		switch {
+		case errors.Is(err, syscall.ECHILD):
+			return nil
+		case errors.Is(err, syscall.EINTR):
+			continue
+		case err != nil:
+			return err
+		case pid > 0:
+			continue
+		case time.Now().After(deadline):
+			return errors.New("test runner still has an unreaped fixture descendant")
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
