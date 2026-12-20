@@ -196,8 +196,11 @@ mdev gdb scenario s4 --name quit-test --core /checkout/movian
 S3 reloads the test plugin and requests Quit; S4 checks natural shutdown. Use
 unused names. Offline analysis returns a JSON evidence report; exit zero
 means it parsed, not that resource balance was proven. Missing evidence is
-reported as indeterminate. Collector startup has a 90-second default
-readiness budget (`--ready-timeout` overrides it). A missing mandatory
+reported as indeterminate. Stack-only service correlations are diagnostic,
+not counted toward parity. All in-window context-less service/resource
+operations must be attributed or ruled out before parity can be decided.
+Collector startup has a 90-second default readiness budget
+(`--ready-timeout` overrides it). A missing mandatory
 probe prevents the inferior from running unless explicitly overridden
 with `--allow-missing-probes` for exploration.
 
@@ -207,10 +210,19 @@ capture is attempted only for a session started by that smoke invocation:
 `--gdb-collector` uses its existing launch-attached GDB and never attaches
 a second debugger; without the collector, reactive attach to an owned
 Linux session is bounded and best effort. `--gdb FILE` selects the debugger.
-Reusing a named session does not authorize stopping or signalling it.
-Configured endpoints get no post-failure HTTP diagnosis. A truly unrelated
-SIGSTOP held by the collector cannot be resumed via `kill -CONT`;
-the collector has a bounded abort and the owned supervisor can clean up.
+Reusing a named session does not authorize stopping, signalling, or sending
+post-failure diagnostic HTTP to it. Configured endpoints likewise get no
+post-failure HTTP diagnosis. An unrelated SIGSTOP, including a late stop
+whose sender has already exited and cannot be verified, remains held in GDB.
+`kill -CONT` cannot release that ptrace stop. After 30 seconds, or sooner
+if the supervisor dies, the bridge kills the inferior only if the exact
+same process is still selected and traced.
+
+Collector JSONL is capped at 16 MiB, and five recognized completed
+captures are retained per name (live or unverified directories are left
+alone). If the C crash handler exits with code 8 after delivery of a fatal
+signal, the trace and exit files retain that code and identify the delivered
+signal as `delivered-fatal-stop`, not a kernel signal exit.
 GDB capture and scenarios do not run on macOS, Windows or FreeBSD; offline
 `analyze` works there. Manual crash diagnosis remains external.
 
@@ -241,6 +253,15 @@ If it expires, the session stays running and `run` prints
 `ready_verified:false` plus a warning on stderr. Headless sessions or
 start URLs that redirect may time out; the receipt is a startup
 observation, not a live liveness check.
+
+For an already-running Xvfb, select its display explicitly, for example
+`mdev run --name dev --display :191 -p .`. Named smoke auto-start also
+accepts `--display :191`. These launches set the child's `DISPLAY`,
+remove inherited `WAYLAND_DISPLAY`, and set `GLFW_PLATFORM=x11`. Without
+`--display`, the display environment is inherited unchanged. Smoke will
+not change the display of an existing session; preview attaches to its
+named session and uses that session's display. Headless X11 runs do not
+exercise Movian Go's Wayland-only paths.
 
 `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`, `probe`,
 `preview`, `agent snapshot|watch|prop-debug`, and `smoke run` accept

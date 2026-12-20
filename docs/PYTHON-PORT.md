@@ -967,3 +967,79 @@ with GDB 15.1. Those are **dev.14** results, not a live claim for this build.
   refused. No C collector is used for Go.
 - No Movian was started here. The LSP retry-after-edit check is automated;
   the longest scheduled retry remains eight seconds plus processing time.
+
+## Changes (0.2.0-dev.16)
+
+Fixes from the independent dev.15 review and the owner's Linux M7/GDB
+15.1 run. That run verified startup, S3/S4, ownership, matched dump/resume,
+failure bundles, and a quick LSP retry after editing an include. It did
+not verify exit signal telemetry or display isolation.
+
+- `cmd/mdev` tests start with a private HOME, XDG state/config/cache/data
+  and temp tree and no ambient Movian or display selectors. The intentional
+  offline core/analyzer fixture opts in via `MDEV_TEST_C_CORE` and
+  `MDEV_TEST_C_ANALYZER`. The capture flag guard is tested without entering
+  binary discovery or launch. Fixture cleanup joins the client and
+  drains its own subprocesses; on Linux the package test runner fails if
+  its run-marked descendants survive cleanup. This is test-only isolation
+  and does not inspect or stop other Movian sessions.
+- `run --display :N` and smoke's named auto-launch use that local X11
+  display, remove ambient `WAYLAND_DISPLAY`, and set
+  `GLFW_PLATFORM=x11`. No selector leaves the environment alone.
+  Preview only attaches to the existing named session. These headless
+  runs do not cover Wayland-only Movian Go paths.
+- The pinned C core's Linux trap handler registers SIGABRT and exits with
+  `_exit(8)` after handling it (`src/arch/linux/linux_trap.c`, lines
+  272, 349 and 405 at `6a1b1f773`). The bridge records the stop signal
+  number and reports an observed explicit delivery followed directly
+  by this exit as `signalEvidence:"delivered-fatal-stop"` in the exit
+  event and both sidecars. The real exit code 8 is preserved; this is not
+  kernel-reported termination by signal. A stop alone, or exit 8 alone,
+  does not establish this inference.
+- A stack-only service correlation remains visible in
+  `operationsCorrelatedByStack`, but is excluded from create/destroy
+  counts and cannot decide parity. **100%** of the context-less operations
+  in the resource/service reload window must be attributed to a context
+  (or ruled out by evidence) before the attribution blocker is cleared:
+  even one undecided operation can change the verdict. This is necessary,
+  not sufficient; the probe, window and stream coverage checks still
+  apply. The supplied S3/S4 text reports indeterminate, but does not
+  include the raw trace records needed to give measured operation counts
+  or allocate the blocker between missing context and other evidence.
+- The named client's handshake allows five seconds beyond the worst-case
+  readiness deadline plus the collector's ten-second cleanup grace.
+  The owned-process and private-witness checks are unchanged. The README
+  makes the held-stop kill and expired sender behavior explicit.
+
+### Dev.16 regressions
+
+| Behavior | Test | Guard checked |
+| --- | --- | --- |
+| Package startup and leak detection | `TestMdevMainIsolatesDeveloperEnvironment`, `TestMdevMainReportsAndCleansLeakedMarkers` | An ambient fake core is discoverable or launched, or a deliberately leaked test child is not reported and reaped. |
+| Capture parser, owned cleanup and reuse simulation | `TestGDBCaptureCannotDisableCollector`, `TestCollectorSupervisorIntegration`, `TestSmokeNamedAutoStart` | Collector can be disabled; rejection after pin or refusal to pin leaves a fixture behind; outstanding smoke client or detached replacement escapes cleanup. |
+| Explicit vs ambient display | `TestRuntimeExplicitDisplayEnvironment`, `TestSmokeNamedAutoStartExplicitDisplay` | Explicit display is ignored or leaks Wayland; implicit display is rewritten; invalid remote display passes; smoke fails to forward the selector. |
+| Delivered fatal signal and default reserve | `TestGDBCollectorReplaysCTrapExit`, `TestGDBCollectorReportsConfirmedTerminationNotMereStop`, `TestGDBCollectorExitEvidenceGuards`, `TestGDBCollectorDefaultByteReserve` | Stop or exit loses SIGABRT/6, app exit 8 is replaced, an intervening stop or unsupported footer evidence becomes terminal proof, or the actual 64 KiB reserve fails to protect final evidence. |
+| Prune guards and supervisor wiring | `TestGDBCollectorPruneGuardFixtures`, `TestGDBCollectorSupervisorPrunesOnExit` | Live debugger or inferior, wrong mode/UID, mismatched session, invalid suffix, or current capture can be removed; supervisor never prunes after exit. |
+| ACK and held-stop kill | `TestGDBCollectorAcknowledgesOnlyFirstCurrentSessionEvidence`, `TestGDBWedgeBridgePreservesSignals` | ACK accepts wrong sequence or session; held-stop cleanup kills after selected PID, birth, or tracer changes. |
+| Existing named smoke failure sends no diagnostic HTTP | `TestSmokeNamedExistingFailureSendsNoDiagnosticHTTP` | Smoke observes the requested failing step but then sends further HTTP requests to a preexisting named target. |
+| Stack inference is diagnostic only | `TestGDBServiceStackCountIsDiagnosticOnly` | A stack guess contaminates context-correlated parity counts or becomes evidence of parity. |
+| Ready timeout cap and handshake margin | `TestNamedReadyTimeoutRejectsOverTwoMinutes`, `TestNamedHandshakePreservesLateGDBDiagnostic` | More than two minutes reaches binary discovery, or the client drops a late startup error instead of preserving the debugger diagnostic. |
+
+### Dev.16 verification and owner re-run
+
+- On Linux, gate with Go **1.23.12** and `env -u DISPLAY -u WAYLAND_DISPLAY`:
+  `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`,
+  and `go build ./cmd/mdev`. Release builds target Linux amd64, Darwin arm64,
+  Windows amd64, and FreeBSD amd64; non-Linux binaries are not executed.
+- On a disposable Linux **M7/C collector** with real GDB, verify the stop
+  and exit JSONL and both exit sidecars print SIGABRT/6, preserving code 8
+  when the pinned handler runs. Confirm S3 reload and S4 normal exit remain
+  intact and continue to distinguish indeterminate resource evidence.
+- On **M7 and Movian Go under WSLg**, retain ambient `WAYLAND_DISPLAY` and
+  run a disposable named session with `--display :N` pointing to owned
+  Xvfb. Check the child environment, that no window opens on the WSLg
+  desktop, and that named preview or smoke uses the selected display.
+  Without the flag, confirm the ambient display settings are unchanged.
+- Run the package gates on the owner's machine for the no-survivor check.
+  No real Movian/GDB run or sysctl change was used to establish the
+  automated results here.
