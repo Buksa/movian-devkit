@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -138,7 +139,9 @@ func TestGDBAnalyzeNonVacuousBalance(t *testing.T) {
 		change     func(*gdbAnalysisFixture)
 	}{
 		{"unequal", "imbalanced", func(f *gdbAnalysisFixture) {}},
-		{"unbound", "indeterminate", func(f *gdbAnalysisFixture) { f.rows[0]["armed"] = []string{"es_resource_link"} }},
+		{"unbound", "indeterminate", func(f *gdbAnalysisFixture) {
+			f.rows[0]["armed"] = slices.DeleteFunc(slices.Clone(f.symbols), func(name string) bool { return name == "es_resource_link" })
+		}},
 		{"partial", "indeterminate", func(f *gdbAnalysisFixture) { f.rows = f.rows[:len(f.rows)-1] }},
 		{"rate-limited", "indeterminate", func(f *gdbAnalysisFixture) { f.rows[len(f.rows)-1]["suppressed"] = map[string]int{"es-resource": 2} }},
 		{"zero-events", "indeterminate", func(f *gdbAnalysisFixture) {
