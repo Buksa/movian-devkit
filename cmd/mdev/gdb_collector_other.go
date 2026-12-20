@@ -15,3 +15,7 @@ func collectorCommand(_, _, _, _ string, _ []string, _ string) (*exec.Cmd, error
 func collectorReady(context.Context, string, string, int) (collectorIdentity, error) {
 	return collectorIdentity{}, errors.New("launch-attached GDB collector requires Linux procfs")
 }
+
+func collectorAcknowledge(string, collectorIdentity) error {
+	return errors.New("launch-attached GDB collector requires Linux procfs")
+}

@@ -171,14 +171,8 @@ func collectorReady(ctx context.Context, captureDir, sessionID string, gdbPID in
 	defer tick.Stop()
 	for {
 		id, err := collectorReadIdentity(captureDir, sessionID, gdbPID, gdbStart)
-		if err == nil {
-			if err := ctx.Err(); err != nil {
-				return collectorIdentity{}, err
-			}
-			if err := collectorAcknowledge(captureDir, id); err != nil {
-				return collectorIdentity{}, fmt.Errorf("acknowledge owned stopped inferior: %w", err)
-			}
-			return id, nil
+		if err == nil && ctx.Err() != nil {
+			return collectorIdentity{}, ctx.Err()
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return collectorIdentity{}, err
@@ -198,6 +192,9 @@ func collectorReady(ctx context.Context, captureDir, sessionID string, gdbPID in
 // The inferior remains at starti until the host witnesses and acknowledges
 // this exact launch. On startup cancellation it can never run unowned.
 func collectorAcknowledge(captureDir string, id collectorIdentity) error {
+	if err := collectorVerifyProc(id); err != nil {
+		return err
+	}
 	data, err := json.Marshal(id)
 	if err != nil {
 		return err
