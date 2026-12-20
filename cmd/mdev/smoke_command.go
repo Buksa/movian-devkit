@@ -495,6 +495,9 @@ type smokeResult struct {
 	Detail string `json:"detail"`
 }
 
+// Tests inject a debugger protocol fixture without exposing a CLI bypass.
+type smokeCaptureFixtureKey struct{}
+
 func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Writer) (code int, handled bool) {
 	if len(args) == 0 || args[0] != "smoke" {
 		return 0, false
@@ -545,6 +548,10 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	parseErr := fs.Parse(parse)
 	var t attachedTarget
 	var cleanup func() error
+	capture := smokeGDBCapture(gdbWedgeCapture)
+	if fixture, ok := ctx.Value(smokeCaptureFixtureKey{}).(smokeGDBCapture); ok && fixture != nil {
+		capture = fixture
+	}
 	var diagnosis smokeDiagnosticTarget
 	results := []smokeResult{}
 	if cmd == "run" {
@@ -556,7 +563,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			if hadFailure {
 				// Capture while the failed runtime is still owned, but never
 				// reattach in order to retrieve a stack after stopping it.
-				bundle = smokeCollectFailure(stderr, t, diagnosis, cleanup != nil, artifactParent, *logPath, results, failureReason, gdbWedgeCapture)
+				bundle = smokeCollectFailure(stderr, t, diagnosis, cleanup != nil, artifactParent, *logPath, results, failureReason, capture)
 			}
 			if cleanup != nil {
 				if err := cleanup(); err != nil {
@@ -573,7 +580,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 				// Cleanup itself failed after a passing run; save the evidence
 				// but do not try a second capture after cleanup has begun.
 				bundle = smokeCollectFailure(stderr, t, smokeDiagnosticTarget{}, cleanup != nil, artifactParent, *logPath, results,
-					"normal smoke steps passed; owned cleanup failed", gdbWedgeCapture)
+					"normal smoke steps passed; owned cleanup failed", capture)
 			}
 			smokeFinishFailure(stderr, bundle, code, outcome, diagnosis)
 		}()
