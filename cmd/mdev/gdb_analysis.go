@@ -20,10 +20,10 @@ const gdbAnalysisMaxBytes = 64 << 20
 const gdbAnalysisMaxEvents = 100000
 
 type gdbAnalysisEvent struct {
-	Seq                            int64
-	MonotonicNs                    int64
-	Event, Category, Symbol, RunID string
-	Thread                         struct {
+	Seq                                       int64
+	MonotonicNs                               int64
+	Event, Category, Symbol, RunID, SessionID string
+	Thread                                    struct {
 		GDBID, OSTid *int64
 		Name         string
 	}
@@ -52,7 +52,7 @@ func readGDBAnalysisEvents(ctx context.Context, input io.Reader) ([]gdbAnalysisE
 	sc.Buffer(make([]byte, 8192), 512<<10)
 	events := []gdbAnalysisEvent{}
 	complete := true
-	runID := ""
+	runID, sessionID := "", ""
 	installed, finalized := false, false
 	for line := 1; sc.Scan(); line++ {
 		if err := ctx.Err(); err != nil {
@@ -95,6 +95,11 @@ func readGDBAnalysisEvents(ctx context.Context, input io.Reader) ([]gdbAnalysisE
 				return nil, false, fmt.Errorf("line %d: mixed run IDs", line)
 			}
 			runID = e.RunID
+		}
+		if len(events) == 0 {
+			sessionID = e.SessionID
+		} else if e.SessionID != sessionID {
+			return nil, false, fmt.Errorf("line %d: mixed or missing session IDs", line)
 		}
 		if len(events) > 0 {
 			prev := events[len(events)-1]
@@ -228,7 +233,7 @@ func deriveGDBAnalysis(events []gdbAnalysisEvent, inv gdbAnalysisInventory, plug
 	}
 	spans := map[string]span{}
 	bound, unbound := []string{}, []string{}
-	exits := []map[string]any{}
+	exits, stops, observedThreads := []map[string]any{}, []map[string]any{}, []map[string]any{}
 	for _, e := range events {
 		key := e.threadKey()
 		if key != "" {
@@ -247,8 +252,13 @@ func deriveGDBAnalysis(events []gdbAnalysisEvent, inv gdbAnalysisInventory, plug
 			bound = e.Armed
 			unbound = e.Unbound
 		}
-		if e.Event == "inferior-exited" {
+		switch e.Event {
+		case "inferior-exited":
 			exits = append(exits, map[string]any{"seq": e.Seq, "exitCode": e.ExitCode, "signal": e.Signal})
+		case "inferior-stopped":
+			stops = append(stops, map[string]any{"seq": e.Seq, "signal": e.Signal, "thread": key})
+		case "thread-started", "thread-exited":
+			observedThreads = append(observedThreads, map[string]any{"seq": e.Seq, "event": e.Event, "thread": key, "name": gdbCleanString(e.Thread.Name), "evidence": "confirmed-dynamic"})
 		}
 		if e.Event != "enter" {
 			continue
@@ -350,10 +360,10 @@ func deriveGDBAnalysis(events []gdbAnalysisEvent, inv gdbAnalysisInventory, plug
 		outcomes = append(outcomes, map[string]any{"init": entry.Symbol, "declaredFini": entry.Counterpart, "status": status})
 	}
 	return map[string]any{
-		"eventCount": len(events), "streamComplete": complete, "boundProbes": bound, "unboundProbes": unbound, "inferiorExits": exits,
+		"eventCount": len(events), "streamComplete": complete, "boundProbes": bound, "unboundProbes": unbound, "inferiorExits": exits, "inferiorStops": stops, "sessionId": events[0].SessionID,
 		"initOrder":         map[string]any{"order": in, "groupDispatches": groups["init_group"], "registeredButNotObserved": missing, "inventoryInitHelperCount": inv.InitmeUseCount},
 		"finiOrder":         map[string]any{"order": fin, "groupDispatches": groups["fini_group"], "comparisonPerGroup": orderCoverage, "initToFini": outcomes},
-		"threadLifecycle":   map[string]any{"createEvents": create, "joinEvents": join, "joinProbeAvailable": slices.Contains(bound, "hts_thread_join") || slices.Contains(bound, "pthread_join"), "activitySpans": activity, "note": "create/join entry is not proof of successful creation or join return"},
+		"threadLifecycle":   map[string]any{"createEvents": create, "joinEvents": join, "debuggerThreadEvents": observedThreads, "joinProbeAvailable": slices.Contains(bound, "hts_thread_join") || slices.Contains(bound, "pthread_join"), "activitySpans": activity, "note": "create/join entry is not proof of successful creation or join return"},
 		"lifecycleGraph":    deriveGDBGraph(inv, in, fin, seen),
 		"resourceBalance":   deriveGDBBalance(events, plugin, complete),
 		"graphEvidenceNote": "confirmed-dynamic means both endpoints of a declared relation were observed; not proof of causal dependence",
@@ -497,6 +507,7 @@ type gdbBalanceCount struct {
 	Delta     int      `json:"delta"`
 	Status    string   `json:"status"`
 	Issues    []string `json:"coverageIssues"`
+	Inferred  int      `json:"operationsCorrelatedByStack"`
 }
 
 func deriveGDBBalance(events []gdbAnalysisEvent, hint string, complete bool) map[string]any {
@@ -756,6 +767,9 @@ func gdbBalanceWindow(events []gdbAnalysisEvent, reload gdbAnalysisEvent, hint s
 						continue
 					}
 					seen[key] = true
+				}
+				if inferred {
+					b.Inferred++
 				}
 				count(&b, create)
 			}

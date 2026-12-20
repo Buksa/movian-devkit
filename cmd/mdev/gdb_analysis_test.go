@@ -40,6 +40,8 @@ func newGDBAnalysisFixture(addExtra bool) *gdbAnalysisFixture {
 	f.add("enter", "unclassified", "extra_unknown", nil, "", 1)
 	f.add("enter", "thread-create", "hts_thread_create_joinable", map[string]any{"title": "worker\x00surplus", "func": "f"}, "", 1)
 	f.add("enter", "thread-join", "hts_thread_join", map[string]any{"id": 5}, "", 1)
+	f.add("thread-started", "collector", "", nil, "", 5)
+	f.add("thread-exited", "collector", "", nil, "", 5)
 	// This ownership mapping predates the reload; the unlink carries only er.
 	f.add("enter", "es-resource", "es_resource_link", map[string]any{"ec": "0x10", "er": "0x60"}, "", 1)
 	f.add("enter", "plugin", "plugins_reload_dev_plugin", nil, "", 1)
@@ -107,7 +109,7 @@ func TestGDBAnalyzeOrderedLifecycleAndBalance(t *testing.T) {
 		t.Fatalf("init/fini ordering mismatch: %v %v", init, fini)
 	}
 	threads := r["threadLifecycle"].(map[string]any)
-	if threads["createEvents"].([]any)[0].(map[string]any)["name"] != "worker" || threads["joinProbeAvailable"] != true || len(threads["joinEvents"].([]any)) != 1 {
+	if threads["createEvents"].([]any)[0].(map[string]any)["name"] != "worker" || threads["joinProbeAvailable"] != true || len(threads["joinEvents"].([]any)) != 1 || len(threads["debuggerThreadEvents"].([]any)) != 2 {
 		t.Fatalf("thread observations not preserved: %v", threads)
 	}
 	tags := map[string]bool{}
@@ -176,6 +178,7 @@ func TestGDBAnalyzeRejectsInvalidOrMixedRuns(t *testing.T) {
 	}{
 		{"duplicate", func(f *gdbAnalysisFixture) { f.rows[1]["seq"] = 1 }},
 		{"mixed", func(f *gdbAnalysisFixture) { f.rows[0]["runId"] = "first"; f.rows[1]["runId"] = "second" }},
+		{"mixed-session", func(f *gdbAnalysisFixture) { f.rows[0]["sessionId"] = "first"; f.rows[1]["sessionId"] = "second" }},
 		{"missing", func(f *gdbAnalysisFixture) { delete(f.rows[0], "stack") }},
 		{"after-final", func(f *gdbAnalysisFixture) { f.add("enter", "core-init", "main_init", nil, "", 1) }},
 		{"thread-shape", func(f *gdbAnalysisFixture) { delete(f.rows[0]["thread"].(map[string]any), "osTid") }},
