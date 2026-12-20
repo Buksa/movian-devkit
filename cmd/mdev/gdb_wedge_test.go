@@ -300,6 +300,13 @@ for sender in [10,99]:
     g.events.stop.cb(types.SimpleNamespace(stop_signal='SIGSTOP'))
     controller.invoke('',False)
     assert commands[-1]==('held',123) and 'detach' not in commands, commands
+def deeply_nested(*a, **k):
+    raise RecursionError("malformed deeply nested request")
+namespace['_request'] = deeply_nested
+state.pid=123
+g.events.stop.cb(types.SimpleNamespace(stop_signal='SIGSTOP'))
+controller.invoke('',False)
+assert commands[-1]==('held',123), commands
 namespace['_request'] = lambda pid,sender,allow_expired=False: {'request_id':'expired','expires_ns':0} if sender == 10 and allow_expired else None
 namespace['_dump'] = lambda req: (_ for _ in ()).throw(AssertionError("expired stop must not collect frames"))
 state.pid=123
