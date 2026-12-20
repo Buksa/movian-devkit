@@ -183,8 +183,11 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || namedOwner)) {
 		return 2
 	}
-	explicitReadyTimeout := false
-	f.Visit(func(v *flag.Flag) { explicitReadyTimeout = explicitReadyTimeout || v.Name == "ready-timeout" })
+	explicitReadyTimeout, explicitRuntime := false, false
+	f.Visit(func(v *flag.Flag) {
+		explicitReadyTimeout = explicitReadyTimeout || v.Name == "ready-timeout"
+		explicitRuntime = explicitRuntime || v.Name == "runtime"
+	})
 	if *useCollector && !explicitReadyTimeout {
 		*readyTimeout = collectorDefaultReadyTimeout
 	}
@@ -200,7 +203,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		fmt.Fprintln(errs, "mdev: --display must name a local X11 display (e.g. :98)")
 		return 2
 	}
-	if *launchRuntime != "" {
+	if explicitRuntime {
 		if *launchRuntime != "c" && *launchRuntime != "movian-go" {
 			fmt.Fprintln(errs, "mdev: --runtime must be c or movian-go")
 			return 2
@@ -214,7 +217,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	if e != nil {
 		return fail(e)
 	}
-	if *launchRuntime != "" {
+	if explicitRuntime {
 		goRuntime := *launchRuntime == "movian-go"
 		if *selected != "" && standaloneGo != goRuntime {
 			fmt.Fprintln(errs, "mdev: --runtime conflicts with selected target runtime")

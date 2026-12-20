@@ -17,6 +17,7 @@ func TestRunRuntimeSelectionGuards(t *testing.T) {
 		code             int
 		args             []string
 	}{
+		{"empty", "--runtime must be c or movian-go", 2, []string{"--runtime=", "--binary", binary}},
 		{"invalid", "--runtime must be c or movian-go", 2, []string{"--runtime", "unknown", "--binary", binary}},
 		{"no-binary-or-target", "--runtime requires --binary or --target", 2, []string{"--runtime", "movian-go"}},
 		{"conflict", "--runtime conflicts with selected target runtime", 2, []string{"--runtime", "c", "--target", "tv", "--config", cfg, "--binary", binary}},
