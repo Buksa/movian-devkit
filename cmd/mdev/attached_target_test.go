@@ -219,6 +219,12 @@ func TestDev5NamedFixture(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "text/plain")
 			fmt.Fprintln(w, "url (ref:1 xref:0) is a", current)
+		case "/api/prop/" + currentPagePath + "model/metadata/title":
+			if os.Getenv("MDEV_TEST_SMOKE_GO_ROUTE") == "true" {
+				fixtureValue(w, "title", "Go fixture")
+			} else {
+				fixture(w, r)
+			}
 		case "/api/prop/" + currentPagePath + "model/metadata/glwview":
 			fixtureValue(w, "glwview", currentView)
 		case "/api/input/action/ReloadUI":
@@ -231,6 +237,9 @@ func TestDev5NamedFixture(t *testing.T) {
 			}
 			if gate == "" || (present(gate+".frame") && current == "page:home") {
 				current = r.URL.Query().Get("url")
+			}
+			if os.Getenv("MDEV_TEST_SMOKE_GO_ROUTE") == "true" {
+				w.WriteHeader(http.StatusFound)
 			}
 		case "/api/input/action/ReloadData":
 			for _, plugin := range loaded {

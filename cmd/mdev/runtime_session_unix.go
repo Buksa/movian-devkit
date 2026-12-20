@@ -132,7 +132,8 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	defer stopSignals()
 	binary := f.String("binary", "", "absolute Movian executable (overrides discovery)")
 	config := f.String("config", "", "target registry (default with --target: mdev.json)")
-	selected := f.String("target", "", "target whose configured binary may be launched")
+	selected := f.String("target", "", "target whose configured runtime and binary may be used")
+	launchRuntime := f.String("runtime", "", "runtime for an owned launch: c or movian-go (default: selected target, or c)")
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	display := f.String("display", "", "explicit local X11 display for the owned child (e.g. :98)")
 	name := f.String("name", "", "named background session")
@@ -141,7 +142,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	gdbCategories := f.String("gdb-categories", "", "comma-separated lifecycle probe categories")
 	allowMissingProbes := f.Bool("allow-missing-probes", false, "allow a partial GDB probe inventory for exploration")
 	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session readiness budget (default 90s with GDB; up to 2m)")
-	bypassACL := f.Bool("bypass-ecmascript-acl", false, "explicitly disable ECMAScript ACL checks for this owned C Movian launch only")
+	bypassACL := f.Bool("bypass-ecmascript-acl", false, "explicitly disable ECMAScript ACL checks for this owned Movian launch only")
 	noPreviewHelper := f.Bool("no-preview-helper", false, "do not load the embedded viewpreview helper")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
 	parse := args[1:]
@@ -164,7 +165,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	skin := f.String("skin", "", "skin directory")
 	libav := f.Bool("libav-log", false, "pass --libav-log")
 	language := f.String("language", "", "core UI language (English: en)")
-	langDir := f.String("lang-dir", "", "directory containing core .lang files")
+	langDir := f.String("lang-dir", "", "directory used only to validate --language; not passed to the runtime")
 	dev := f.String("dev-flags", "", "comma-separated core development settings")
 	var plugins, specs protocolList
 	f.Var(&specs, "plugin-setting", "PLUGIN:GROUP:KEY=VALUE (repeatable)")
@@ -199,36 +200,29 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		fmt.Fprintln(errs, "mdev: --display must name a local X11 display (e.g. :98)")
 		return 2
 	}
-	const bypassCOnly = "--bypass-ecmascript-acl requires a C Movian target and a verified C checkout (not Movian Go or --core none)"
-	rejectBypass := func() int { fmt.Fprintln(errs, "mdev:", bypassCOnly); return 2 }
-	if *bypassACL {
-		if *core == "none" {
-			return rejectBypass()
+	if *launchRuntime != "" {
+		if *launchRuntime != "c" && *launchRuntime != "movian-go" {
+			fmt.Fprintln(errs, "mdev: --runtime must be c or movian-go")
+			return 2
 		}
-		if *selected != "" {
-			// An explicit --binary normally overrides registry discovery.
-			// For this opt-in flag, never ignore a selected Go target.
-			registry := *config
-			if registry == "" {
-				registry = "mdev.json"
-			}
-			t, err := loadTarget(registry, *selected)
-			if err != nil {
-				return fail(fmt.Errorf("select launch target: %w", err))
-			}
-			if t.Runtime == "movian-go" {
-				return rejectBypass()
-			}
+		if *binary == "" && *selected == "" {
+			fmt.Fprintln(errs, "mdev: --runtime requires --binary or --target")
+			return 2
 		}
 	}
 	resolved, standaloneGo, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
 	if e != nil {
 		return fail(e)
 	}
-	*binary = resolved
-	if *bypassACL && standaloneGo {
-		return rejectBypass()
+	if *launchRuntime != "" {
+		goRuntime := *launchRuntime == "movian-go"
+		if *selected != "" && standaloneGo != goRuntime {
+			fmt.Fprintln(errs, "mdev: --runtime conflicts with selected target runtime")
+			return 2
+		}
+		standaloneGo = goRuntime
 	}
+	*binary = resolved
 	if *useCollector {
 		if runtime.GOOS != "linux" || *name == "" || standaloneGo || *core == "none" {
 			return fail(errors.New("--gdb-collector requires Linux and a named, owned C Movian session"))
@@ -245,16 +239,13 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	workdirCore := *core
 	if standaloneGo {
 		if workdirCore != "" && workdirCore != "none" {
-			return fail(errors.New("a configured movian-go binary does not use a C checkout; omit --core or use --core none"))
+			return fail(errors.New("a movian-go binary does not use a C checkout; omit --core or use --core none"))
 		}
 		workdirCore = "none"
 	}
 	workdir, e := runtimeWorkDir(*binary, workdirCore, warnings)
 	if e != nil {
 		return fail(e)
-	}
-	if *bypassACL && workdir == "" {
-		return rejectBypass()
 	}
 	if *name != "" && !namedOwner {
 		if e := runtimeNamedDetach(ctx, args, out, errs, *readyTimeout, receiptOut); e != nil {

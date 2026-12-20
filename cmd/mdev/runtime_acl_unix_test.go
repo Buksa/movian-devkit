@@ -3,9 +3,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,30 +59,42 @@ func TestRunCMetadataOracleRecipeArgv(t *testing.T) {
 	}
 }
 
-func TestRunRejectsMetadataACLFlagForNonC(t *testing.T) {
+func TestRunGoAndStandaloneACLArgv(t *testing.T) {
+	mdev := buildTestMdev(t)
 	dir := t.TempDir()
-	binary := lspTestFile(t, filepath.Join(dir, "fake"), "#!/bin/sh\nexit 91\n", 0700)
-	config := filepath.Join(dir, "mdev.json")
-	data, err := json.Marshal(registry{Version: 1, Targets: map[string]target{"go": {Runtime: "movian-go", URL: "http://127.0.0.1:42000", Binary: binary}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	lspTestFile(t, config, string(data), 0600)
+	binary := lspTestFile(t, filepath.Join(dir, "fixture"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MDEV_TEST_LAUNCH_ARGV\"\n", 0700)
+	cfg := configFile(t, target{Runtime: "movian-go", Binary: binary})
 	for _, tc := range []struct {
 		name string
 		args []string
 	}{
-		{"go-target", []string{"--config", config, "--target", "go"}},
-		{"go-target-with-binary-override", []string{"--config", config, "--target", "go", "--binary", binary}},
-		{"core-none", []string{"--binary", binary, "--core", "none"}},
-		{"core-none-before-discovery", []string{"--core", "none"}},
-		{"unclassified-binary", []string{"--binary", binary}},
+		{"configured-go", []string{"--config", cfg, "--target", "tv"}},
+		{"standalone", []string{"--binary", binary, "--core", "none"}},
+		{"explicit-go", []string{"--binary", binary, "--runtime", "movian-go"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var out, errs bytes.Buffer
-			code := run(context.Background(), append([]string{"run", "--bypass-ecmascript-acl"}, tc.args...), nil, &out, &errs)
-			if code != 2 || out.Len() != 0 || !strings.Contains(errs.String(), "requires a C Movian target") {
-				t.Fatalf("non-C launch: exit %d, out %q, stderr %q", code, &out, &errs)
+			for _, opt := range []bool{false, true} {
+				snapshot := filepath.Join(t.TempDir(), "argv")
+				t.Setenv("MDEV_TEST_LAUNCH_ARGV", snapshot)
+				args := append([]string{"run"}, tc.args...)
+				want := []string{"introspect:page"}
+				if opt {
+					args = append(args, "--bypass-ecmascript-acl")
+					want = append([]string{"--bypass-ecmascript-acl"}, want...)
+				}
+				out, err := execNamedFixture(t, mdev, append(args, "introspect:page")...)
+				if err != nil {
+					t.Fatalf("run opt-in=%t: %v: %s", opt, err, out)
+				}
+				raw, err := os.ReadFile(snapshot)
+				if err != nil {
+					t.Fatal(err)
+				}
+				argv := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+				n := len(argv) - len(want)
+				if n < 0 || !slices.Equal(argv[n:], want) || slices.Contains(argv[:n], "--bypass-ecmascript-acl") {
+					t.Fatalf("opt-in=%t: argv=%q; want tail %q and no other ACL flag", opt, argv, want)
+				}
 			}
 		})
 	}

@@ -3,6 +3,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDev10NamedPreview(t *testing.T) {
@@ -59,6 +62,10 @@ func TestDev10NamedPreview(t *testing.T) {
 	write(fixture, `{"metadata":{"title":"Scoped preview"}}`)
 
 	cfg := configFile(t, target{Runtime: "movian-go", Binary: worker})
+	// An unusable configured path must not be selected when --binary overrides it.
+	override := configFile(t, target{Runtime: "movian-go", Binary: filepath.Join(d, "not-the-fixture")})
+	smokes := filepath.Join(d, "smokes")
+	lspTestFile(t, filepath.Join(smokes, "navigation.json"), `{"name":"navigation","describe":"Go direct route without a C trace","needs":{"plugin":null,"binary":"build.debug/movian"},"steps":[{"do":"open","url":"page:go-fixture"}]}`, 0600)
 	for _, test := range []struct {
 		name       string
 		args       []string
@@ -70,9 +77,11 @@ func TestDev10NamedPreview(t *testing.T) {
 		{"opt-out", []string{"--binary", worker, "--core", core, "--no-preview-helper"}, ""},
 		{"go", []string{"--config", cfg, "--target", "tv"}, "embedded"},
 		{"go-explicit", []string{"--config", cfg, "--target", "tv", "-p", helper}, "explicit"},
+		{"go-binary-runtime", []string{"--binary", worker, "--runtime", "movian-go"}, "embedded"},
+		{"go-binary-target", []string{"--config", override, "--target", "tv", "--binary", worker}, "embedded"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			run := func(args ...string) string {
+			runCLI := func(args ...string) string {
 				t.Helper()
 				out, err := execNamedFixture(t, mdev, args...)
 				if err != nil {
@@ -87,13 +96,35 @@ func TestDev10NamedPreview(t *testing.T) {
 					t.Fatalf("%v: want %q: %v %s", args, want, err, out)
 				}
 			}
-			t.Setenv("MDEV_TEST_PREVIEW_GO", strconv.FormatBool(test.name == "go"))
+			goRuntime := strings.HasPrefix(test.name, "go")
+			goBinary := strings.HasPrefix(test.name, "go-binary")
+			t.Setenv("MDEV_TEST_PREVIEW_GO", strconv.FormatBool(goRuntime && test.helperMode == "embedded"))
+			t.Setenv("MDEV_TEST_SMOKE_GO_ROUTE", strconv.FormatBool(goBinary))
 			t.Cleanup(func() { _, _ = execNamedFixture(t, mdev, "stop", "--name", test.name) })
 			args := append([]string{"run", "--name", test.name, "-p", plugin, "-p", plugin2}, test.args...)
-			receipt := run(args...)
+			receipt := runCLI(args...)
 			var state runtimeNamedState
 			if err := json.Unmarshal([]byte(receipt), &state); err != nil || !state.Ready {
 				t.Fatalf("startup: %s %v", receipt, err)
+			}
+			if state.MovianGo != goRuntime {
+				t.Errorf("run identity: MovianGo=%t, want %t", state.MovianGo, goRuntime)
+			}
+			persisted := runCLI("session", "--name", test.name)
+			if err := json.Unmarshal([]byte(persisted), &state); err != nil || state.MovianGo != goRuntime {
+				t.Errorf("saved session identity: %s (%v)", persisted, err)
+			}
+			if goBinary {
+				t.Run("smoke-direct-transition", func(t *testing.T) {
+					// The fixture changes URL without emitting C's Opening line.
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					var out, errs bytes.Buffer
+					args := []string{"smoke", "run", "navigation", "--name", test.name, "--dir", smokes, "--allow-ui-actions"}
+					if code := run(ctx, args, nil, &out, &errs); code != 0 || !strings.Contains(out.String(), "route, title and loading verified") {
+						t.Fatalf("Go smoke transition exited %d: %s (%s)", code, &out, &errs)
+					}
+				})
 			}
 			log, err := os.ReadFile(state.Log)
 			if err != nil {
@@ -127,7 +158,7 @@ func TestDev10NamedPreview(t *testing.T) {
 					fail("outside this session's dev plugin directories", "preview", "--name", test.name, p)
 				}
 				fail("outside this session's dev plugin directories", "preview", "--name", test.name, "--fixture", outside, view)
-				run("preview", "--name", test.name, "--fixture", fixture, view)
+				runCLI("preview", "--name", test.name, "--fixture", fixture, view)
 				staged, err := filepath.Glob(filepath.Join(state.Profile, "plugins", previewStorageID, "mdev-preview-*"))
 				if err != nil || len(staged) != 1 {
 					t.Fatalf("staging not isolated: %v %v", staged, err)
@@ -151,11 +182,11 @@ func TestDev10NamedPreview(t *testing.T) {
 				if latest := renders()[0]; latest != first {
 					t.Fatalf("failed preview replaced the active render")
 				}
-				run("preview", "--name", test.name, "--fixture", fixture, view)
+				runCLI("preview", "--name", test.name, "--fixture", fixture, view)
 				if latest := renders()[0]; latest == first {
 					t.Fatalf("render not replaced")
 				}
-				run("stop", "--name", test.name)
+				runCLI("stop", "--name", test.name)
 				if _, err := os.Stat(staged[0]); !os.IsNotExist(err) {
 					t.Fatalf("did not clean staging: %v", err)
 				}
