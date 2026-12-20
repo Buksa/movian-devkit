@@ -334,6 +334,20 @@ os.getppid=lambda: -1
 state.pid=123
 hold(123)
 assert commands[-1]=='kill', commands
+
+# The deadline/supervisor transition is not authority to kill a
+# replacement selection or a process whose birth/tracer changed.
+for mode in ("selected", "birth", "tracer"):
+    state.pid = 124 if mode == "selected" else 123
+    original = ("birth", os.getpid())
+    replacement = {"birth": ("new-birth", os.getpid()),
+                   "tracer": ("birth", os.getpid()+1)}.get(mode, original)
+    samples = iter((original, original, replacement))
+    namespace['_proc'] = lambda pid: next(samples)
+    commands.clear()
+    hold(123)
+    assert commands == [], (mode, commands)
+
 `
 	cmd := exec.Command(python, "-c", code, bridge)
 	if b, err := cmd.CombinedOutput(); err != nil {

@@ -344,6 +344,10 @@ func collectorRecordExit(dir, sessionID string, debuggerExit int, debuggerSignal
 // Called only while the named session lease is held. Never follow aliases or
 // prune an unfinished/live capture even when it looks like an old directory.
 func collectorPrune(sessionDir, current string) error {
+	return collectorPruneForUID(sessionDir, current, os.Geteuid())
+}
+
+func collectorPruneForUID(sessionDir, current string, uid int) error {
 	const keep = 5
 	dir, err := gdbWedgePrivateDir(sessionDir)
 	if err != nil {
@@ -374,7 +378,7 @@ func collectorPrune(sessionDir, current string) error {
 		if err != nil || st.Mode().Perm() != 0700 {
 			continue
 		}
-		if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Geteuid() {
+		if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != uid {
 			continue
 		}
 		raw, err := gdbWedgeRead(filepath.Join(path, "collector-exit.json"), 4096)
