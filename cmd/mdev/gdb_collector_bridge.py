@@ -5,6 +5,7 @@
 import gdb
 import json
 import os
+import re
 import signal
 import stat
 import time
@@ -16,6 +17,12 @@ _CAPS = {
     "prop-subscribe": 64, "callout": 64, "es-resource": 80,
     "thread-create": 80, "glw": 120, "service": 80,
 }
+
+
+_EVENT_BYTES = 16 << 20
+_EVENT_RESERVE = 64 << 10  # room for loss markers, inferior-exited and collector-final
+_THREAD_EVENT_CAP = 512
+_TERMINATION_LINE = re.compile(r"^Program terminated with signal (SIG[A-Z0-9]+),", re.MULTILINE)
 
 
 def _text(value, limit=160):
@@ -125,19 +132,39 @@ class _Collector:
         self.essential = {}
         self.last_stop = None
         self.closed = False
+        self.written = 0
+        self.truncated = set()
+        self.thread_counts = {}
+        self.exit = None
 
     def emit(self, category, kind, symbol, extra=None):
         if self.closed:
             return
-        self.seq += 1
+        reserved = kind in ("capture-truncated", "inferior-exited", "collector-final")
+        if not reserved and "byte-limit" in self.truncated:
+            return
         event = {
-            "seq": self.seq, "monotonicNs": time.monotonic_ns(), "sessionId": self.session,
+            "seq": self.seq + 1, "monotonicNs": time.monotonic_ns(), "sessionId": self.session,
             "category": category, "event": kind, "symbol": symbol,
             "thread": _thread(), "arguments": {}, "objects": {}, "stack": [],
         }
         event.update(extra or {})
-        self.out.write(json.dumps(event, ensure_ascii=True, separators=(",", ":")) + "\n")
+        line = json.dumps(event, ensure_ascii=True, separators=(",", ":")) + "\n"
+        limit = _EVENT_BYTES if reserved else _EVENT_BYTES - _EVENT_RESERVE
+        if self.written + len(line) > limit:
+            if not reserved:
+                self.truncate("byte-limit", {"maxBytes": _EVENT_BYTES})
+            return
+        self.out.write(line)
         self.out.flush()
+        # ensure_ascii=True makes each character one UTF-8 byte.
+        self.written += len(line)
+        self.seq += 1
+
+    def truncate(self, reason, extra):
+        if reason not in self.truncated:
+            self.truncated.add(reason)
+            self.emit("collector", "capture-truncated", None, {"reason": reason, **extra})
 
     def eject(self):
         i = self.eject_stage
@@ -260,33 +287,64 @@ class _Collector:
             self.emit("collector", "inferior-stopped", None, {"signal": _text(self.last_stop)})
 
     def exited(self, event):
-        exit_code = getattr(event, "exit_code", None)
-        signal_name = None
-        if exit_code is None:
+        # A stop alone is not a termination. On some GDB versions ExitedEvent
+        # lacks a code on signal exit and $_exitsignal isn't populated yet.
+        self.exit = {
+            "sessionId": self.session, "exitCode": getattr(event, "exit_code", None),
+            "signal": None, "signalNumber": None,
+        }
+        if self.exit["exitCode"] is None:
             try:
-                # This GDB convenience variable is observational only and is
-                # unset on normal exit. A stop alone isn't proof of termination.
-                signal_name = signal.Signals(int(gdb.parse_and_eval("$_exitsignal"))).name
+                self.record_signal(signal.Signals(int(gdb.parse_and_eval("$_exitsignal"))))
             except Exception:
                 pass
-        self.emit("collector", "inferior-exited", None, {
-            "exitCode": exit_code, "signal": signal_name,
-        })
+
+    def record_signal(self, sig):
+        self.exit.update(exitCode=None, signal=sig.name, signalNumber=int(sig))
+
+    def deliver_signal(self, name):
+        # LC_ALL=C is set by the collector launcher. Match only GDB's
+        # terminal notification, never its ordinary "received signal" stop.
+        message = gdb.execute("signal " + name, to_string=True)
+        match = _TERMINATION_LINE.search(message or "")
+        if self.exit is not None and match:
+            sig = getattr(signal, match.group(1), None)
+            if isinstance(sig, signal.Signals):
+                self.record_signal(sig)
+        if message:
+            gdb.write(message)
+
+    def thread_event(self, kind, event):
+        count = self.thread_counts.get(kind, 0)
+        if count >= _THREAD_EVENT_CAP:
+            self.truncate(kind + "-limit", {"maxEvents": _THREAD_EVENT_CAP})
+            return
+        self.thread_counts[kind] = count + 1
+        self.emit("collector", kind, None, {"thread": _thread(event.inferior_thread)})
 
     def new_thread(self, event):
-        self.emit("collector", "thread-started", None,
-                  {"thread": _thread(event.inferior_thread)})
+        self.thread_event("thread-started", event)
 
     def old_thread(self, event):
-        self.emit("collector", "thread-exited", None,
-                  {"thread": _thread(event.inferior_thread)})
+        self.thread_event("thread-exited", event)
 
     def close(self):
         if self.closed:
             return
+        if self.exit is not None:
+            self.emit("collector", "inferior-exited", None, self.exit)
+            try:
+                path = os.path.join(self.state, "inferior-exit.json")
+                tmp = path + ".tmp"
+                with _private_open(tmp) as f:
+                    json.dump(self.exit, f)
+                os.rename(tmp, path)
+            except OSError as exc:
+                self.error(exc)
         self.emit("collector", "collector-final", None, {
             "counts": self.counts, "suppressed": self.suppressed,
             "errors": self.errors, "emergencyEject": self.eject(),
+            "truncated": sorted(self.truncated),
         })
         self.closed = True
         self.out.close()
@@ -328,6 +386,7 @@ class _Start(gdb.Command):
         _collector = c = _Collector(state, os.environ["MDEV_GDB_SESSION"])
         gdb._mdev_lifecycle_emit = c.emit
         gdb._mdev_eject_snapshot = c.eject
+        gdb._mdev_deliver_signal = c.deliver_signal
         gdb.events.exited.connect(c.exited)
         gdb.events.stop.connect(c.stop)
         # Thread event support differs between GDB versions; don't invent

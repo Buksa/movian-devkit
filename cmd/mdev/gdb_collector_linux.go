@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -153,12 +155,12 @@ func collectorCommand(gdbPath, core, captureDir, sessionID string, runtimeArgv [
 	for _, item := range os.Environ() {
 		key, _, _ := strings.Cut(item, "=")
 		switch key {
-		case "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "DEBUGINFOD_URLS", "MDEV_GDB_STATE", "MDEV_GDB_SESSION":
+		case "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "PYTHONINSPECT", "DEBUGINFOD_URLS", "MDEV_GDB_STATE", "MDEV_GDB_SESSION", "LC_ALL":
 			continue
 		}
 		cmd.Env = append(cmd.Env, item)
 	}
-	cmd.Env = append(cmd.Env, "MDEV_GDB_STATE="+captureDir, "MDEV_GDB_SESSION="+sessionID, "DEBUGINFOD_URLS=")
+	cmd.Env = append(cmd.Env, "MDEV_GDB_STATE="+captureDir, "MDEV_GDB_SESSION="+sessionID, "DEBUGINFOD_URLS=", "LC_ALL=C")
 	return cmd, nil
 }
 
@@ -191,8 +193,15 @@ func collectorReady(ctx context.Context, captureDir, sessionID string, gdbPID in
 
 // The inferior remains at starti until the host witnesses and acknowledges
 // this exact launch. On startup cancellation it can never run unowned.
-func collectorAcknowledge(captureDir string, id collectorIdentity) error {
-	if err := collectorVerifyProc(id); err != nil {
+func collectorAcknowledge(captureDir string, id collectorIdentity, allowMissing ...bool) error {
+	return collectorAcknowledgeWith(captureDir, id, len(allowMissing) > 0 && allowMissing[0], collectorVerifyProc)
+}
+
+func collectorAcknowledgeWith(captureDir string, id collectorIdentity, allowMissing bool, verify func(collectorIdentity) error) error {
+	if err := collectorCheckProbes(captureDir, id.SessionID, allowMissing); err != nil {
+		return err
+	}
+	if err := verify(id); err != nil {
 		return err
 	}
 	data, err := json.Marshal(id)
@@ -210,6 +219,42 @@ func collectorAcknowledge(captureDir string, id collectorIdentity) error {
 		return err
 	}
 	return os.Rename(tmp, filepath.Join(captureDir, "ready-ack.json"))
+}
+
+func collectorCheckProbes(captureDir, sessionID string, allowMissing bool) error {
+	path := filepath.Join(captureDir, "events.jsonl")
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return fmt.Errorf("read collector mandatory probe evidence: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 {
+		return errors.New("collector mandatory probe evidence is not a private regular file")
+	}
+	line, err := bufio.NewReaderSize(f, 64<<10).ReadSlice('\n')
+	var e struct {
+		Seq       int      `json:"seq"`
+		SessionID string   `json:"sessionId"`
+		Kind      string   `json:"event"`
+		Armed     []string `json:"armed"`
+		Missing   []string `json:"mandatoryMissing"`
+	}
+	if err != nil || json.Unmarshal(line, &e) != nil || e.Seq != 1 ||
+		e.SessionID != sessionID || e.Kind != "collector-installed" || e.Armed == nil || e.Missing == nil {
+		return errors.New("missing or invalid current-session mandatory probe evidence")
+	}
+	missing := slices.Clone(e.Missing)
+	for _, name := range collectorMandatory {
+		if !slices.Contains(e.Armed, name) && !slices.Contains(missing, name) {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 && !allowMissing {
+		return fmt.Errorf("collector mandatory probes are unbound (%s); inferior left unacknowledged; for exploration pass --allow-missing-probes", strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func collectorReadIdentity(captureDir, sessionID string, gdbPID int, gdbStart uint64) (collectorIdentity, error) {
@@ -238,17 +283,20 @@ func collectorReadIdentity(captureDir, sessionID string, gdbPID int, gdbStart ui
 }
 
 func collectorVerifyProc(id collectorIdentity) error {
-	if id.InferiorPID < 2 || id.GDBPID < 2 || id.InferiorPID == id.GDBPID || id.GDBStart == 0 || id.InferiorStart == 0 {
-		return errors.New("invalid launch-attached collector identity")
-	}
-	readStart := func(pid int) uint64 {
+	return collectorVerifyProcWith(id, func(pid int) uint64 {
 		v, _ := strconv.ParseUint(namedProcessStart(pid), 10, 64)
 		return v
+	}, func(pid int) ([]byte, error) { return os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)) })
+}
+
+func collectorVerifyProcWith(id collectorIdentity, readStart func(int) uint64, readStatus func(int) ([]byte, error)) error {
+	if id.InferiorPID < 2 || id.GDBPID < 2 || id.InferiorPID == id.GDBPID || id.GDBStart == 0 || id.InferiorStart == 0 {
+		return errors.New("invalid launch-attached collector identity")
 	}
 	if readStart(id.GDBPID) != id.GDBStart || readStart(id.InferiorPID) != id.InferiorStart {
 		return errors.New("collector GDB or inferior PID was reused or exited")
 	}
-	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", id.InferiorPID))
+	status, err := readStatus(id.InferiorPID)
 	if err != nil {
 		return err
 	}
@@ -264,6 +312,116 @@ func collectorVerifyProc(id collectorIdentity) error {
 	}
 	if tracer != id.GDBPID || parent != id.GDBPID || readStart(id.InferiorPID) != id.InferiorStart || readStart(id.GDBPID) != id.GDBStart {
 		return errors.New("inferior is not the same owned child traced by launch-attached GDB")
+	}
+	return nil
+}
+
+type collectorExitEvidence struct {
+	SessionID    string `json:"sessionId"`
+	Signal       string `json:"signal"`
+	SignalNumber int    `json:"signalNumber"`
+	ExitCode     *int   `json:"exitCode"`
+}
+
+var collectorSignalName = regexp.MustCompile(`^SIG[A-Z0-9]+$`)
+
+func collectorRecordExit(dir, sessionID string, debuggerExit int, debuggerSignal string) error {
+	exit := struct {
+		SessionID        string `json:"sessionId"`
+		ExitCode         int    `json:"exitCode"`
+		Signal           string `json:"signal,omitempty"`
+		SignalNumber     int    `json:"signalNumber,omitempty"`
+		DebuggerSignal   string `json:"debuggerSignal,omitempty"`
+		InferiorExitCode *int   `json:"inferiorExitCode,omitempty"`
+	}{SessionID: sessionID, ExitCode: debuggerExit, DebuggerSignal: debuggerSignal}
+	if raw, err := gdbWedgeRead(filepath.Join(dir, "inferior-exit.json"), 4096); err == nil {
+		var ev collectorExitEvidence
+		if json.Unmarshal(raw, &ev) == nil && ev.SessionID == sessionID {
+			exit.InferiorExitCode = ev.ExitCode
+			if ev.ExitCode == nil && ev.SignalNumber > 0 && ev.SignalNumber < 128 && collectorSignalName.MatchString(ev.Signal) {
+				exit.Signal, exit.SignalNumber = ev.Signal, ev.SignalNumber
+			}
+		}
+	}
+	raw, err := json.Marshal(exit)
+	if err != nil {
+		return err
+	}
+	return runtimeNamedAtomic(dir, "collector-exit.json", raw)
+}
+
+// Called only while the named session lease is held. Never follow aliases or
+// prune an unfinished/live capture even when it looks like an old directory.
+func collectorPrune(sessionDir, current string) error {
+	const keep = 5
+	dir, err := gdbWedgePrivateDir(sessionDir)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	type capture struct {
+		path  string
+		stamp time.Time
+	}
+	var completed []capture
+	for _, e := range entries {
+		suffix, ok := strings.CutPrefix(e.Name(), "collector-")
+		if !ok || !e.IsDir() {
+			continue
+		}
+		if _, err := strconv.ParseUint(suffix, 10, 64); err != nil {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if path == current {
+			continue
+		}
+		st, err := e.Info()
+		if err != nil || st.Mode().Perm() != 0700 {
+			continue
+		}
+		if sys, ok := st.Sys().(*syscall.Stat_t); !ok || int(sys.Uid) != os.Geteuid() {
+			continue
+		}
+		raw, err := gdbWedgeRead(filepath.Join(path, "collector-exit.json"), 4096)
+		var evidence struct {
+			Session string `json:"sessionId"`
+		}
+		if err != nil || json.Unmarshal(raw, &evidence) != nil || evidence.Session == "" {
+			continue
+		}
+		if raw, err := gdbWedgeRead(filepath.Join(path, "ready.json"), 4096); err == nil {
+			var id collectorIdentity
+			if json.Unmarshal(raw, &id) != nil || id.SessionID != evidence.Session {
+				continue
+			}
+			gdbStart, _ := strconv.ParseUint(namedProcessStart(id.GDBPID), 10, 64)
+			inferiorStart, _ := strconv.ParseUint(namedProcessStart(id.InferiorPID), 10, 64)
+			if (gdbStart != 0 && gdbStart == id.GDBStart) || (inferiorStart != 0 && inferiorStart == id.InferiorStart) {
+				continue
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		completed = append(completed, capture{path, st.ModTime()})
+	}
+	sort.Slice(completed, func(i, j int) bool {
+		if completed[i].stamp.Equal(completed[j].stamp) {
+			return completed[i].path > completed[j].path
+		}
+		return completed[i].stamp.After(completed[j].stamp)
+	})
+	limit := keep
+	if current != "" {
+		limit--
+	}
+	for i := limit; i < len(completed); i++ {
+		if err := os.RemoveAll(completed[i].path); err != nil {
+			return err
+		}
 	}
 	return nil
 }
