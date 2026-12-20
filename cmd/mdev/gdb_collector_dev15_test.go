@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -182,22 +183,25 @@ c.close()
 }
 
 func TestGDBCollectorReplaysCTrapExit(t *testing.T) {
-	for _, mode := range []string{"delivered", "not-delivered", "unrelated-code"} {
+	for _, mode := range []string{"delivered", "not-delivered", "unrelated-code", "non-trap", "stale-exit", "stop-only"} {
 		t.Run(mode, func(t *testing.T) {
 			dir, events := collectorRunPython(t, "mode = "+fmt.Sprintf("%q", mode)+"\n"+`
 # GDB 15.1 saw the initial SIGABRT stop but then a normal exit code
 # (_exit(8) in the C trap handler), not a terminal-signal notification.
-c.stop(types.SimpleNamespace(stop_signal="SIGABRT"))
+name = "SIGUSR1" if mode == "non-trap" else "SIGABRT"
+c.stop(types.SimpleNamespace(stop_signal=name))
 def execute(command, *, to_string):
-    assert command == "signal SIGABRT" and to_string
+    assert command == "signal " + name and to_string
+    if mode == "stale-exit":
+        return ""
     code = 7 if mode == "unrelated-code" else 8
     c.exited(types.SimpleNamespace(exit_code=code))
     return "[Inferior 1 (process 146885) exited with code %03o]\n" % code
 gdb.execute = execute
-if mode == "not-delivered":
+if mode in ("not-delivered", "stale-exit"):
     c.exited(types.SimpleNamespace(exit_code=8))
-else:
-    c.deliver_signal("SIGABRT")
+if mode not in ("not-delivered", "stop-only"):
+    c.deliver_signal(name)
 c.close()
 `)
 			type row struct {
@@ -205,6 +209,7 @@ c.close()
 				collectorExitEvidence
 			}
 			var stop, exit row
+			var exits int
 			for _, raw := range strings.Split(strings.TrimSpace(string(events)), "\n") {
 				var r row
 				if err := json.Unmarshal([]byte(raw), &r); err != nil {
@@ -215,10 +220,25 @@ c.close()
 					stop = r
 				case "inferior-exited":
 					exit = r
+					exits++
 				}
 			}
-			if stop.Signal != "SIGABRT" || stop.SignalNumber != 6 {
+			wantStop, wantNum := "SIGABRT", int(syscall.SIGABRT)
+			if mode == "non-trap" {
+				wantStop, wantNum = "SIGUSR1", int(syscall.SIGUSR1)
+			}
+			if stop.Signal != wantStop || stop.SignalNumber != wantNum {
 				t.Fatalf("incomplete stop telemetry: %+v", stop)
+			}
+			if mode == "stop-only" {
+				_, err := os.Stat(filepath.Join(dir, "inferior-exit.json"))
+				if exits != 0 || !os.IsNotExist(err) {
+					t.Fatalf("stop alone produced exit evidence: events=%s sidecar=%v", events, err)
+				}
+				return
+			}
+			if exits != 1 {
+				t.Fatalf("expected one exit, got %d", exits)
 			}
 			code := 8
 			if mode == "unrelated-code" {
@@ -267,6 +287,7 @@ func TestGDBCollectorExitEvidenceGuards(t *testing.T) {
 		{"valid-kernel-exit", `"exitCode":null,"signal":"SIGABRT","signalNumber":6`, true},
 		{"code-is-not-signal-exit", `"exitCode":8,"signal":"SIGABRT","signalNumber":6`, false},
 		{"malformed-signal-name", `"exitCode":null,"signal":"SIGABRT bogus","signalNumber":6`, false},
+		{"wrong-crash-exit-code", `"exitCode":7,"signal":"SIGABRT","signalNumber":6,"signalEvidence":"delivered-fatal-stop"`, false},
 		{"wrong-crash-signal-number", `"exitCode":8,"signal":"SIGABRT","signalNumber":7,"signalEvidence":"delivered-fatal-stop"`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

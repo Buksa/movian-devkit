@@ -254,6 +254,21 @@ func TestGDBAnalyzePreservesInferiorSignalNumber(t *testing.T) {
 	}
 }
 
+func TestGDBAnalyzePreservesDeliveredFatalStopEvidence(t *testing.T) {
+	f := newGDBAnalysisFixture(false)
+	exit := f.rows[len(f.rows)-2]
+	exit["exitCode"], exit["signal"], exit["signalNumber"], exit["signalEvidence"] = 8, "SIGABRT", 6, "delivered-fatal-stop"
+	report, code, stderr := invokeGDBAnalysisFixture(t, f)
+	if code != 0 {
+		t.Fatal(stderr)
+	}
+	got := report["inferiorExits"].([]any)[0].(map[string]any)
+	if got["signalEvidence"] != "delivered-fatal-stop" || got["signal"] != "SIGABRT" ||
+		got["signalNumber"] != float64(6) || got["exitCode"] != float64(8) {
+		t.Fatalf("analysis lost handled fatal-stop evidence: %#v", got)
+	}
+}
+
 func TestGDBServiceStackCountIsDiagnosticOnly(t *testing.T) {
 	f := newGDBAnalysisFixture(false)
 	for _, row := range f.rows {
