@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -22,6 +23,7 @@ import (
 const (
 	lspAnalysisDebounce = 100 * time.Millisecond
 	lspDependencyPoll   = 1500 * time.Millisecond
+	lspMaxRetry         = 24 * time.Second
 	lspAnalyzerTimeout  = 2 * time.Second
 	lspAnalyzerOutput   = 16 << 20
 	lspSourceLimit      = 2 << 20
@@ -30,22 +32,34 @@ const (
 type lspDocAnalysis struct {
 	generation uint64
 	published  uint64
-	due        time.Time
+	due        time.Time // zero means wait for the next shared dependency poll
 	cancel     context.CancelFunc
 	digest     [32]byte
 	cached     bool
+	backoff    time.Duration
 	tokens     []lspToken
 	tokenText  string
 	claims     map[string][]lspObj
 }
 
 type lspAnalysisResult struct {
-	definitive bool
 	claims     map[string][]lspObj
 	tokens     []lspToken // nil on failure; empty non-nil is successful tokenization
+	definitive bool       // an analyzer answer, not a snapshot or subprocess failure
+}
+
+func (s *lspServer) wakeAnalysis() {
+	select {
+	case s.analysisWake <- struct{}{}:
+	default:
+	}
 }
 
 func (s *lspServer) enqueueAnalysis(uri string) {
+	ext := strings.ToLower(filepath.Ext(lspPath(uri)))
+	if ext != ".view" && ext != ".js" {
+		return
+	}
 	a := s.analysis[uri]
 	if a == nil {
 		a = &lspDocAnalysis{}
@@ -54,8 +68,10 @@ func (s *lspServer) enqueueAnalysis(uri string) {
 	if a.cancel != nil {
 		a.cancel()
 	}
+	a.backoff = 0
 	a.generation++
 	a.due = time.Now().Add(lspAnalysisDebounce)
+	s.wakeAnalysis()
 }
 
 func (s *lspServer) closeAnalysis(uri string, send func(lspObj) error) {
@@ -73,6 +89,7 @@ func (s *lspServer) closeAnalysis(uri string, send func(lspObj) error) {
 		touched[target] = nil
 	}
 	s.publishAnalysis(touched, nil, "", send)
+	s.wakeAnalysis()
 }
 
 // Global state is touched only under mu, including generation checks and sends.
@@ -99,7 +116,10 @@ func (s *lspServer) publishAnalysis(old, current map[string][]lspObj, owner stri
 		foreign := false
 		owners := make([]string, 0, len(s.analysis))
 		for key, a := range s.analysis {
-			if a.published == a.generation && len(a.claims[uri]) != 0 {
+			// Preserve another document's last answered include claims until
+			// it changes them or closes; do not assign a new version to its
+			// own pending buffer diagnostics.
+			if (key != uri || a.published == a.generation) && len(a.claims[uri]) != 0 {
 				owners = append(owners, key)
 			}
 		}
@@ -123,34 +143,63 @@ func (s *lspServer) publishAnalysis(old, current map[string][]lspObj, owner stri
 }
 
 func (s *lspServer) monitorAnalysis(ctx context.Context, send func(lspObj) error) {
-	tick := time.NewTicker(25 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-tick.C:
-			s.mu.Lock()
-			for !s.shutdown && ctx.Err() == nil && s.running < 2 {
+	var poll time.Time
+	for ctx.Err() == nil {
+		now := time.Now()
+		s.mu.Lock()
+		var nextDue time.Time
+		if !s.shutdown && len(s.analysis) != 0 {
+			if poll.IsZero() || !poll.After(now) {
+				poll = now.Add(lspDependencyPoll)
+				for _, a := range s.analysis {
+					if a.due.IsZero() && a.cancel == nil {
+						a.due = now
+					}
+				}
+			}
+			nextDue = poll
+			for ctx.Err() == nil && s.running < 2 {
 				var uri string
 				var next *lspDocAnalysis
 				for key, a := range s.analysis {
-					if a.cancel == nil && !a.due.After(now) && (next == nil || a.due.Before(next.due) || (a.due.Equal(next.due) && key < uri)) {
+					if a.cancel == nil && !a.due.IsZero() && (next == nil || a.due.Before(next.due) || (a.due.Equal(next.due) && key < uri)) {
 						uri, next = key, a
 					}
 				}
 				if next == nil {
 					break
 				}
+				if next.due.After(now) {
+					if next.due.Before(nextDue) {
+						nextDue = next.due
+					}
+					break
+				}
 				work, cancel := context.WithCancel(ctx)
 				next.cancel = cancel
 				s.running++
 				s.workers.Add(1)
-				// The worker holds only a snapshot of immutable configuration and text.
 				cfg := lspAnalysisConfig{s.core, s.root, s.skin, s.analyzer, s.metadataPath}
 				go s.analyzeDocument(work, cancel, cfg, s.docs[uri], next, next.generation, next.digest, next.cached, send)
 			}
-			s.mu.Unlock()
+		} else {
+			poll = time.Time{}
+		}
+		s.mu.Unlock()
+
+		var timer *time.Timer
+		var tick <-chan time.Time
+		if !nextDue.IsZero() {
+			timer = time.NewTimer(time.Until(nextDue))
+			tick = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-s.analysisWake:
+		case <-tick:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 }
@@ -158,25 +207,35 @@ func (s *lspServer) monitorAnalysis(ctx context.Context, send func(lspObj) error
 func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFunc, cfg lspAnalysisConfig, d lspDocument, owner *lspDocAnalysis, generation uint64, oldDigest [32]byte, cached bool, send func(lspObj) error) {
 	defer s.workers.Done()
 	defer cancel()
-	digest, cacheable := cfg.fingerprint(ctx, d)
+	defer s.wakeAnalysis()
+	path := lspPath(d.URI)
+	view := strings.EqualFold(filepath.Ext(path), ".view")
+	var deps [32]byte
+	cacheable := true
+	if view {
+		deps, cacheable = cfg.includeFingerprint(ctx, path, d.Text, s.inputs)
+	}
+	inputs, meta, metaErr := s.inputs.shared(cfg)
+	digest := lspAnalysisDigest(cfg, d, inputs, deps)
 	unchanged := cached && cacheable && oldDigest == digest
 	var result lspAnalysisResult
-	var meta lspMetadata
-	var metaErr error
 	stable := true
 	if !unchanged && ctx.Err() == nil {
-		if cfg.metadata != "" {
-			meta, metaErr = lspReadMetadata(cfg.metadata)
-		}
-		result = cfg.analyze(ctx, d, filepath.Dir(lspPath(d.URI)), true)
+		result = cfg.analyze(ctx, d, filepath.Dir(path), true)
 		if metaErr != nil {
 			if result.claims == nil {
 				result.claims = map[string][]lspObj{}
 			}
 			result.claims[d.URI] = append(result.claims[d.URI], lspDiagnostic(d.Text, 0, "movian-lsp", "lsp metadata: "+metaErr.Error()))
 		}
-		after, _ := cfg.fingerprint(ctx, d)
-		stable = after == digest
+		// The LSP version guard handles changed unsaved text. Revalidate
+		// only disk inputs below, and never rehash the buffer itself.
+		if view {
+			after, _ := cfg.includeFingerprint(ctx, path, d.Text, s.inputs)
+			stable = deps == after
+		}
+		after, _, _ := s.inputs.shared(cfg)
+		stable = stable && inputs == after
 	}
 
 	s.mu.Lock()
@@ -186,7 +245,8 @@ func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFu
 	if ctx.Err() != nil || s.shutdown || s.analysis[d.URI] != owner || owner.generation != generation {
 		return
 	}
-	owner.due = time.Now().Add(lspDependencyPoll)
+	now := time.Now()
+	owner.due = time.Time{}
 	if unchanged {
 		if owner.published != generation {
 			owner.published = generation
@@ -195,7 +255,7 @@ func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFu
 		return
 	}
 	if !stable {
-		owner.due = time.Now().Add(lspAnalysisDebounce)
+		owner.due = now.Add(lspAnalysisDebounce)
 		return
 	}
 	if cfg.metadata != "" {
@@ -209,10 +269,20 @@ func (s *lspServer) analyzeDocument(ctx context.Context, cancel context.CancelFu
 		owner.tokens = result.tokens
 		owner.tokenText = d.Text
 	}
-	owner.cached, owner.digest, owner.published = cacheable, digest, generation
 	old := owner.claims
+	retrying := !cacheable || !result.definitive
+	same := retrying && owner.published == generation && reflect.DeepEqual(old, result.claims)
+	owner.cached, owner.digest, owner.published = !retrying, digest, generation
 	owner.claims = result.claims
-	s.publishAnalysis(old, result.claims, d.URI, send)
+	if retrying {
+		owner.backoff = max(lspDependencyPoll, min(lspMaxRetry, 2*owner.backoff))
+		owner.due = now.Add(owner.backoff)
+	} else {
+		owner.backoff = 0
+	}
+	if !same {
+		s.publishAnalysis(old, result.claims, d.URI, send)
+	}
 }
 
 func (s *lspServer) editorTokens(d lspDocument) []lspToken {
@@ -231,18 +301,6 @@ func (s *lspServer) editorTokenText(d lspDocument) string {
 
 type lspAnalysisConfig struct {
 	core, root, skin, analyzer, metadata string
-}
-
-func lspReadMetadata(path string) (lspMetadata, error) {
-	var meta lspMetadata
-	data, err := lspReadRegular(path, 64<<20)
-	if err == nil {
-		err = json.Unmarshal(data, &meta)
-		if err == nil && bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-			err = errors.New("expected a metadata object")
-		}
-	}
-	return meta, err
 }
 
 func lspOpenRegular(path string, limit int64) (*os.File, error) {
@@ -576,39 +634,53 @@ func (c lspAnalysisConfig) fallbackText(path, text string) (string, error) {
 	return buf.String(), nil
 }
 
-// Fingerprint the exact buffer, config and binary/metadata contents plus all
-// reachable literal include/imports (including missing-file and path identity).
-// Bounds mirror the analyzer depth and cap work for pathological workspaces.
-func (c lspAnalysisConfig) fingerprint(ctx context.Context, d lspDocument) ([32]byte, bool) {
+// Keep the application's exact unsaved buffer in the analysis key, with
+// configuration boundaries and independent digests for mutable disk inputs.
+func lspAnalysisDigest(c lspAnalysisConfig, d lspDocument, shared lspSharedDigests, deps [32]byte) [32]byte {
 	h := sha256.New()
 	put := func(v string) { fmt.Fprintf(h, "%d:", len(v)); io.WriteString(h, v) }
-	for _, v := range []string{d.URI, d.Text, c.core, c.root, c.skin, c.analyzer, c.metadata} {
+	for _, v := range []string{d.URI, d.Text, c.core, c.root, c.skin, c.analyzer, c.metadata, shared.analyzerError, shared.metadataError} {
 		put(v)
 	}
-	for _, name := range []string{c.analyzer, c.metadata} {
-		if name != "" && ctx.Err() == nil {
-			digest, err := lspFileDigest(name, 128<<20)
-			if err != nil {
-				put(err.Error())
-			} else {
-				h.Write(digest)
+	h.Write(shared.analyzer[:])
+	h.Write(shared.metadata[:])
+	h.Write(deps[:])
+	var digest [32]byte
+	copy(digest[:], h.Sum(nil))
+	return digest
+}
+
+func lspLiteralIncludes(text string) []string {
+	targets := []string{}
+	for _, match := range lspDependencies.FindAllStringSubmatchIndex(text, -1) {
+		if match[2] >= 0 {
+			targets = append(targets, lspIncludeTarget(text[match[2]+1:match[3]-1]))
+			if len(targets) > 512 {
+				break
 			}
 		}
 	}
+	return targets
+}
+
+// Bounds mirror analyzer depth and cap work for pathological workspaces.
+// Symlink resolution is repeated so changes to include aliases still invalidate.
+func (c lspAnalysisConfig) includeFingerprint(ctx context.Context, path, text string, inputs *lspInputCache) ([32]byte, bool) {
+	h := sha256.New()
+	put := func(v string) { fmt.Fprintf(h, "%d:", len(v)); io.WriteString(h, v) }
 	visited := map[string]bool{}
-	budget := 16 << 20
+	budget := int64(16 << 20)
 	cacheable := true
-	var visit func(string, string, int)
-	visit = func(path, text string, depth int) {
-		for _, match := range lspDependencies.FindAllStringSubmatchIndex(text, -1) {
-			if match[2] < 0 {
-				continue
-			}
-			if ctx.Err() != nil || depth >= 32 || len(visited) >= 512 || budget < lspSourceLimit {
+	edges := 0
+	var visit func(string, []string, int)
+	visit = func(orig string, targets []string, depth int) {
+		for _, target := range targets {
+			edges++
+			if ctx.Err() != nil || depth >= 32 || edges > 512 || !cacheable {
 				cacheable = false
 				return
 			}
-			p := c.include(path, lspIncludeTarget(text[match[2]+1:match[3]-1]))
+			p := c.include(orig, target)
 			put(p)
 			p = lspConfined(p, c.root, c.skin)
 			if p == "" || visited[p] {
@@ -616,18 +688,24 @@ func (c lspAnalysisConfig) fingerprint(ctx context.Context, d lspDocument) ([32]
 			}
 			visited[p] = true
 			put(p)
-			b, err := lspReadRegular(p, int64(min(budget, lspSourceLimit)))
+			// Reject an individually over-size include as before, but
+			// only exhaust the cumulative budget for actual bytes.
+			f, err := inputs.included(p, budget)
+			if errors.Is(err, lspIncludeBudget) {
+				cacheable = false
+				return
+			}
 			if err != nil {
 				put(err.Error())
 				continue
 			}
-			budget -= len(b)
-			put(string(b))
-			visit(p, string(b), depth+1)
+			budget -= f.size
+			h.Write(f.digest[:])
+			visit(p, f.targets, depth+1)
 		}
 	}
-	if strings.EqualFold(filepath.Ext(lspPath(d.URI)), ".view") && len(d.Text) <= lspSourceLimit {
-		visit(lspPath(d.URI), d.Text, 0)
+	if len(text) <= lspSourceLimit {
+		visit(path, lspLiteralIncludes(text), 0)
 	}
 	var digest [32]byte
 	copy(digest[:], h.Sum(nil))
@@ -635,14 +713,7 @@ func (c lspAnalysisConfig) fingerprint(ctx context.Context, d lspDocument) ([32]
 }
 
 func lspFileDigest(path string, limit int64) ([]byte, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, fmt.Errorf("%s is not a regular file of at most %d bytes", path, limit)
-	}
-	f, err := os.Open(path)
+	f, err := lspOpenRegular(path, limit)
 	if err != nil {
 		return nil, err
 	}

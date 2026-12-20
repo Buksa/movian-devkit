@@ -60,6 +60,8 @@ type lspServer struct {
 	mu                         sync.Mutex // serializes editor state and diagnostic publication
 	analysis                   map[string]*lspDocAnalysis
 	workers                    sync.WaitGroup
+	inputs                     *lspInputCache
+	analysisWake               chan struct{}
 	running                    int
 	docs                       map[string]lspDocument
 	shutdown, initialized      bool
@@ -114,7 +116,8 @@ func runLSPCommand(ctx context.Context, args []string, in io.Reader, out, errs i
 		fmt.Fprintln(errs, "lsp metadata:", err)
 		return 1, true
 	}
-	meta, err := lspReadMetadata(mdPath)
+	inputs := new(lspInputCache)
+	meta, err := inputs.metadata(mdPath)
 	if err != nil {
 		fmt.Fprintln(errs, "lsp metadata:", err)
 		return 1, true
@@ -125,7 +128,7 @@ func runLSPCommand(ctx context.Context, args []string, in io.Reader, out, errs i
 		return 1, true
 	}
 	s := lspServer{core: abs, root: root, skin: filepath.Join(abs, "glwskins", "flat"), analyzer: analyzer,
-		metadataPath: mdPath, meta: meta, docs: map[string]lspDocument{}, analysis: map[string]*lspDocAnalysis{}}
+		metadataPath: mdPath, meta: meta, inputs: inputs, docs: map[string]lspDocument{}, analysis: map[string]*lspDocAnalysis{}}
 	if mode == "doctor" {
 		return s.doctor(ctx, out, errs), true
 	}
@@ -205,6 +208,10 @@ func (s *lspServer) serve(ctx context.Context, in io.Reader, out, errs io.Writer
 	if s.analysis == nil {
 		s.analysis = map[string]*lspDocAnalysis{}
 	}
+	if s.inputs == nil {
+		s.inputs = new(lspInputCache)
+	}
+	s.analysisWake = make(chan struct{}, 1)
 	r := bufio.NewReaderSize(in, 8192)
 	var output sync.Mutex
 	send := func(x lspObj) error {
@@ -323,6 +330,7 @@ func (s *lspServer) handle(ctx context.Context, m string, p lspParams, send func
 	switch m {
 	case "shutdown":
 		s.shutdown = true
+		s.wakeAnalysis()
 		for _, a := range s.analysis {
 			if a.cancel != nil {
 				a.cancel()
