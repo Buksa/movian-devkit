@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,8 +40,9 @@ type lspDocAnalysis struct {
 }
 
 type lspAnalysisResult struct {
-	claims map[string][]lspObj
-	tokens []lspToken // nil on failure; empty non-nil is successful tokenization
+	definitive bool
+	claims     map[string][]lspObj
+	tokens     []lspToken // nil on failure; empty non-nil is successful tokenization
 }
 
 func (s *lspServer) enqueueAnalysis(uri string) {
@@ -243,15 +245,24 @@ func lspReadMetadata(path string) (lspMetadata, error) {
 	return meta, err
 }
 
-func lspReadRegular(path string, limit int64) ([]byte, error) {
-	info, err := os.Stat(path)
+func lspOpenRegular(path string, limit int64) (*os.File, error) {
+	f, err := lspOpenInput(path)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > limit {
-		return nil, fmt.Errorf("%s is not a regular file of at most %d bytes", path, limit)
+	info, err := f.Stat()
+	if err == nil && (!info.Mode().IsRegular() || info.Size() > limit) {
+		err = fmt.Errorf("%s is not a regular file of at most %d bytes", path, limit)
 	}
-	f, err := os.Open(path)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func lspReadRegular(path string, limit int64) ([]byte, error) {
+	f, err := lspOpenRegular(path, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -281,10 +292,16 @@ func (c lspAnalysisConfig) invoke(ctx context.Context, mode, snapshot string) ([
 	var out lspLimitedBuffer
 	cmd.Stdout = &out
 	err := cmd.Run()
-	if call.Err() != nil {
-		err = call.Err()
+	return out.Bytes(), lspInvocationError(err, call.Err())
+}
+
+// An analyzer that completed successfully just before cancellation supplied a
+// real answer. Only normalize a failed process result to cancellation/timeout.
+func lspInvocationError(runErr, contextErr error) error {
+	if runErr != nil && contextErr != nil {
+		return contextErr
 	}
-	return out.Bytes(), err
+	return runErr
 }
 
 func lspDiagnostic(sourceText string, line int, source, msg string) lspObj {
@@ -298,10 +315,10 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 	var result lspAnalysisResult
 	path := lspPath(d.URI)
 	if path == "" || lspConfined(filepath.Dir(path), c.root, c.skin) == "" {
-		return result
+		return lspAnalysisResult{definitive: true}
 	}
 	if _, err := os.Lstat(path); err == nil && lspConfined(path, c.root, c.skin) == "" {
-		return result
+		return lspAnalysisResult{definitive: true}
 	}
 	ext := strings.ToLower(filepath.Ext(path))
 	mode, source := "--check", "movian-glw"
@@ -310,9 +327,10 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 		mode, source = "--js", "duktape"
 	case ".view":
 	default:
-		return result
+		return lspAnalysisResult{definitive: true}
 	}
 	fail := func(msg string) lspAnalysisResult {
+		result.definitive = false
 		result.claims = map[string][]lspObj{d.URI: {lspDiagnostic(d.Text, 0, "movian-lsp", msg)}}
 		return result
 	}
@@ -320,22 +338,27 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 		return fail("buffer exceeds the 2 MiB analyzer limit")
 	}
 	text := d.Text
-	// Linux root can write mode-0555 dirs, but honor a lack of write bits even there.
 	var snap *os.File
 	var err error
-	if info, e := os.Stat(tempDir); tempDir != "" && e == nil && info.Mode().Perm()&0222 == 0 {
-		err = os.ErrPermission
-	} else {
-		snap, err = os.CreateTemp(tempDir, ".movian-lsp-*"+ext)
+	jsFallback := false
+	adjacent := tempDir != "" && lspNeedsAdjacentSnapshot(text, ext)
+	if adjacent {
+		// Honor a read-only directory even when running as root in tests.
+		if info, e := os.Stat(tempDir); e == nil && info.Mode().Perm()&0222 == 0 {
+			err = os.ErrPermission
+		} else {
+			snap, err = os.CreateTemp(tempDir, lspSnapshotPrefix+"*"+ext)
+		}
 	}
-	if err != nil {
-		if ext == ".view" {
+	if !adjacent || err != nil {
+		if adjacent && ext == ".view" {
 			text, err = c.fallbackText(path, text)
 			if err != nil {
 				return fail(err.Error())
 			}
 		}
-		snap, err = os.CreateTemp("", ".movian-lsp-*"+ext)
+		jsFallback = adjacent && ext == ".js"
+		snap, err = os.CreateTemp("", lspSnapshotPrefix+"*"+ext)
 	}
 	if err != nil {
 		return fail("unable to create analyzer snapshot: " + err.Error())
@@ -365,17 +388,33 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 	var exit *exec.ExitError
 	switch {
 	case valid && checkErr == nil && check.OK != nil && *check.OK:
+		result.definitive = true
+		if jsFallback {
+			note := lspDiagnostic(d.Text, 0, "movian-lsp",
+				"JavaScript syntax checked; the source directory is not writable, so the snapshot does not preserve the relative require base. Duktape does not resolve modules in this check.")
+			note["severity"] = 3
+			result.claims = map[string][]lspObj{d.URI: {note}}
+		}
 	case valid && errors.As(checkErr, &exit) && exit.ExitCode() == 1 &&
 		(check.OK == nil || !*check.OK) && check.Line != nil && strings.TrimSpace(check.Error) != "":
+		result.definitive = true
 		msg := strings.ReplaceAll(check.Error, name, path)
 		uri, contents, line := d.URI, d.Text, *check.Line-1
 		if check.File != "" && !fromSnapshot(check.File) {
 			p := c.includedDiagnosticPath(check.File, path)
-			b, err := lspReadRegular(p, lspSourceLimit)
-			if p != "" && err == nil {
-				uri, contents = lspURI(p), string(b)
+			if p != "" {
+				if b, err := lspReadRegular(p, lspSourceLimit); err == nil {
+					uri, contents = lspURI(p), string(b)
+				} else {
+					msg, line = "Could not read included file: "+strconv.Quote(check.File), 0
+				}
 			} else {
-				line = 0 // Never read or publish a URI outside the authorized roots.
+				// Analyzer error text may contain content from an unauthorized file.
+				include := check.File
+				if len(include) > 512 {
+					include = include[:512] + "..."
+				}
+				msg, line = "Analyzer reported an unconfined or unavailable include: "+strconv.Quote(include), 0
 			}
 		}
 		result.claims = map[string][]lspObj{uri: {lspDiagnostic(contents, line, source, msg)}}
@@ -410,6 +449,13 @@ func (c lspAnalysisConfig) analyze(ctx context.Context, d lspDocument, tempDir s
 				msg += ": " + err.Error()
 			}
 			result = fail(msg)
+		} else {
+			var tokenExit *exec.ExitError
+			var tokenError struct{ Error string }
+			if !errors.As(err, &tokenExit) || tokenExit.ExitCode() != 1 ||
+				json.Unmarshal(data, &tokenError) != nil || tokenError.Error == "" {
+				result.definitive = false
+			}
 		}
 	}
 	return result

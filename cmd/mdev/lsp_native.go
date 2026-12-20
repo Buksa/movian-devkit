@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf16"
 )
 
@@ -157,7 +158,7 @@ func lspRead(r *bufio.Reader) ([]byte, error) {
 			}
 			return nil, fmt.Errorf("invalid LSP headers: %w", err)
 		}
-		line := strings.TrimSpace(string(h))
+		line := strings.TrimSuffix(strings.TrimSuffix(string(h), "\n"), "\r")
 		if line == "" {
 			if n < 0 {
 				return nil, errors.New("missing Content-Length")
@@ -174,7 +175,11 @@ func lspRead(r *bufio.Reader) ([]byte, error) {
 			if n >= 0 {
 				return nil, errors.New("duplicate Content-Length")
 			}
-			n, err = strconv.Atoi(strings.TrimSpace(val))
+			val = strings.TrimPrefix(val, " ") // one conventional separator, not part of the number
+			if val == "" || strings.IndexFunc(val, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+				return nil, errors.New("invalid Content-Length")
+			}
+			n, err = strconv.Atoi(val)
 			if err != nil || n < 0 || n > 16<<20 {
 				return nil, errors.New("invalid Content-Length")
 			}
@@ -279,7 +284,7 @@ func (s *lspServer) serve(ctx context.Context, in io.Reader, out, errs io.Writer
 	}
 	return 1
 }
-func (s *lspServer) handle(_ context.Context, m string, p lspParams, send func(lspObj) error) (any, int) {
+func (s *lspServer) handle(ctx context.Context, m string, p lspParams, send func(lspObj) error) (any, int) {
 	switch m {
 	case "initialize":
 		if s.initialized {
@@ -297,6 +302,12 @@ func (s *lspServer) handle(_ context.Context, m string, p lspParams, send func(l
 				s.root = root
 			}
 		}
+		root := s.root
+		s.workers.Add(1)
+		go func() {
+			defer s.workers.Done()
+			lspSweepSnapshots(ctx, root, time.Now())
+		}()
 		return lspObj{"serverInfo": lspObj{"name": "movian-lsp", "version": version}, "capabilities": lspObj{"textDocumentSync": lspObj{"openClose": true, "change": 1, "save": lspObj{"includeText": true}}, "documentSymbolProvider": true, "workspaceSymbolProvider": true, "hoverProvider": true, "definitionProvider": true, "completionProvider": lspObj{"triggerCharacters": []string{".", "$", "/"}}, "signatureHelpProvider": lspObj{"triggerCharacters": []string{"(", ","}}}}, 0
 	}
 	if !s.initialized {

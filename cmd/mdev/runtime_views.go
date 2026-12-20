@@ -258,7 +258,7 @@ func runtimeViewScan(root string, js bool) (map[string]runtimeViewStamp, error) 
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || (!strings.HasSuffix(name, ".view") && !(js && (strings.HasSuffix(name, ".js") || name == "plugin.json"))) {
+		if strings.HasPrefix(name, lspSnapshotPrefix) || !d.Type().IsRegular() || (!strings.HasSuffix(name, ".view") && !(js && (strings.HasSuffix(name, ".js") || name == "plugin.json"))) {
 			return nil
 		}
 		st, e := d.Info()
