@@ -161,9 +161,15 @@ func runtimeNamedRead(dir string) (runtimeNamedState, error) {
 
 func runtimeNamedLookup(name string) (runtimeNamedState, error) {
 	state, err := runtimeNamedPrivateLookup(name)
+	return runtimeNamedPublicState(state), err
+}
+
+// Birth tokens and collector control directories belong to the private
+// receipt, not to public run/session output.
+func runtimeNamedPublicState(state runtimeNamedState) runtimeNamedState {
 	state.Witness, state.ProcStart, state.PreviewStage = "", "", ""
-	state.GDBPID, state.GDBStart = 0, ""
-	return state, err
+	state.GDBPID, state.GDBStart, state.CollectorDir = 0, "", ""
+	return state
 }
 
 func runtimeNamedPrivateLookup(name string) (runtimeNamedState, error) {
@@ -234,6 +240,9 @@ func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer,
 	}
 	arg := append([]string{"run", "--named-owner"}, args[1:]...)
 	proc := exec.Command(self, arg...)
+	if ops, _ := ctx.Value(runtimeCollectorFixtureKey{}).(runtimeCollectorFixtureOps); ops.supervisor != nil {
+		proc = ops.supervisor(self, arg)
+	}
 	proc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	return runtimeNamedHandshake(ctx, proc, out, errs, readyTimeout+10*time.Second, capture)
 }
@@ -283,9 +292,8 @@ func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Wri
 			}
 			*capture[0] = receipt
 		}
-		state := receipt.runtimeNamedState
-		state.Witness, state.ProcStart, state.PreviewStage, state.Plugins = "", "", "", nil
-		state.GDBPID, state.GDBStart = 0, ""
+		state := runtimeNamedPublicState(receipt.runtimeNamedState)
+		state.Plugins = nil
 		if err = proc.Process.Release(); err != nil {
 			return err
 		}

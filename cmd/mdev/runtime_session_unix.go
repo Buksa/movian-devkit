@@ -24,6 +24,19 @@ import (
 	"time"
 )
 
+// Tests may model a PID reuse or pin failure without provoking either on
+// the real host. The CLI never supplies these in-process fixture operations.
+type runtimeCollectorFixtureKey struct{}
+type runtimeCollectorFixtureOps struct {
+	supervisor func(string, []string) *exec.Cmd
+	start      func(int) string
+	pin        func(int) (func(syscall.Signal) error, func(), error)
+	ready      func(context.Context, string, string, int) (collectorIdentity, error)
+	ack        func(string, collectorIdentity, ...bool) error
+}
+
+const collectorDefaultReadyTimeout = 90 * time.Second
+
 type runtimeControl struct {
 	Address string `json:"address"`
 	Token   string `json:"token"`
@@ -109,7 +122,8 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	useCollector := f.Bool("gdb-collector", false, "launch the owned named C runtime under optional Linux GDB")
 	gdbPath := f.String("gdb", "", "explicit GDB executable for --gdb-collector")
 	gdbCategories := f.String("gdb-categories", "", "comma-separated lifecycle probe categories")
-	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session UI readiness budget (up to 2m)")
+	allowMissingProbes := f.Bool("allow-missing-probes", false, "allow a partial GDB probe inventory for exploration")
+	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session readiness budget (default 90s with GDB; up to 2m)")
 	noPreviewHelper := f.Bool("no-preview-helper", false, "do not load the embedded viewpreview helper")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
 	parse := args[1:]
@@ -150,17 +164,18 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || namedOwner)) {
 		return 2
 	}
+	explicitReadyTimeout := false
+	f.Visit(func(v *flag.Flag) { explicitReadyTimeout = explicitReadyTimeout || v.Name == "ready-timeout" })
+	if *useCollector && !explicitReadyTimeout {
+		*readyTimeout = collectorDefaultReadyTimeout
+	}
 	if *readyTimeout <= 0 || *readyTimeout > 2*time.Minute {
 		fmt.Fprintln(errs, "mdev: --ready-timeout must be >0 and <=2m")
 		return 2
 	}
-	if *name == "" {
-		explicitReadyTimeout := false
-		f.Visit(func(v *flag.Flag) { explicitReadyTimeout = explicitReadyTimeout || v.Name == "ready-timeout" })
-		if explicitReadyTimeout {
-			fmt.Fprintln(errs, "mdev: --ready-timeout requires --name")
-			return 2
-		}
+	if *name == "" && explicitReadyTimeout {
+		fmt.Fprintln(errs, "mdev: --ready-timeout requires --name")
+		return 2
 	}
 	resolved, standaloneGo, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
 	if e != nil {
@@ -171,8 +186,8 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		if runtime.GOOS != "linux" || *name == "" || standaloneGo || *core == "none" {
 			return fail(errors.New("--gdb-collector requires Linux and a named, owned C Movian session"))
 		}
-	} else if *gdbPath != "" || *gdbCategories != "" {
-		return fail(errors.New("--gdb and --gdb-categories require --gdb-collector"))
+	} else if *gdbPath != "" || *gdbCategories != "" || *allowMissingProbes {
+		return fail(errors.New("--gdb, --gdb-categories and --allow-missing-probes require --gdb-collector"))
 	}
 	warnings := errs
 	if namedOwner {
@@ -383,6 +398,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		process, err = collectorCommand(*gdbPath, reference, collectorDir, witness,
 			append([]string{*binary}, argv...), *gdbCategories)
 		if err != nil {
+			_ = os.RemoveAll(collectorDir) // fresh private directory; no debugger has run yet
 			return fail(fmt.Errorf("lifecycle collector: %w", err))
 		}
 	}
@@ -398,15 +414,43 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		process.ExtraFiles = []*os.File{lock}
 	}
 	if e = ctx.Err(); e != nil {
+		if collectorDir != "" {
+			_ = os.RemoveAll(collectorDir)
+		}
 		return fail(e)
 	}
 	if e = process.Start(); e != nil {
+		if collectorDir != "" {
+			_ = os.RemoveAll(collectorDir) // fresh and still unstarted
+		}
 		return fail(e)
 	}
 	var procStart string
 	pid := process.Process.Pid
+	processStart, pinInferior, awaitCollector, acknowledge := namedProcessStart, gdbPinOwnedPID, collectorReady, collectorAcknowledge
+	if ops, ok := ctx.Value(runtimeCollectorFixtureKey{}).(runtimeCollectorFixtureOps); ok {
+		if ops.start != nil {
+			processStart = ops.start
+		}
+		if ops.pin != nil {
+			pinInferior = ops.pin
+		}
+		if ops.ready != nil {
+			awaitCollector = ops.ready
+		}
+		if ops.ack != nil {
+			acknowledge = ops.ack
+		}
+	}
 	if namedOwner {
-		procStart = namedProcessStart(pid)
+		// Sample our still-unreaped child; Linux cannot reuse its PID yet.
+		procStart = processStart(pid)
+	}
+	var launchReadyCtx context.Context
+	if namedOwner {
+		var cancel context.CancelFunc
+		launchReadyCtx, cancel = context.WithTimeout(ctx, *readyTimeout)
+		defer cancel()
 	}
 	// Track the exact GDB child separately from the inferior it launched.
 	// The ordinary path still signals only exec.Cmd's direct child.
@@ -415,21 +459,15 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	go func() {
 		err := process.Wait()
 		if collectorDir != "" {
-			status := struct {
-				ExitCode int    `json:"exitCode"`
-				Signal   string `json:"signal,omitempty"`
-				Session  string `json:"sessionId"`
-			}{ExitCode: -1, Session: witness}
+			exitCode, debuggerSignal := -1, ""
 			if process.ProcessState != nil {
-				status.ExitCode = process.ProcessState.ExitCode()
+				exitCode = process.ProcessState.ExitCode()
 				if ws, ok := process.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-					status.Signal = ws.Signal().String()
+					debuggerSignal = ws.Signal().String()
 				}
 			}
-			if raw, enc := json.Marshal(status); enc == nil {
-				if e := runtimeNamedAtomic(collectorDir, "collector-exit.json", raw); e != nil && err == nil {
-					err = fmt.Errorf("retain GDB exit evidence: %w", e)
-				}
+			if e := collectorRecordExit(collectorDir, witness, exitCode, debuggerSignal); e != nil && err == nil {
+				err = fmt.Errorf("retain GDB exit evidence: %w", e)
 			}
 		}
 		close(waitDone)
@@ -444,7 +482,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			}
 			return process.Process.Signal(sig)
 		}
-		if procStart == "" || namedProcessStart(pid) != procStart {
+		if procStart == "" || processStart(pid) != procStart {
 			return os.ErrProcessDone
 		}
 		return inferiorSignal(sig)
@@ -466,26 +504,27 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 				_ = process.Process.Kill()
 				<-waitDone
 			}
+			if err := collectorPrune(root, collectorDir); err != nil {
+				fmt.Fprintln(errs, "mdev: prune collector artifacts:", err)
+			}
 		}()
-		readyCtx, cancel := context.WithTimeout(ctx, min(*readyTimeout, 8*time.Second))
-		identity, err := collectorReady(readyCtx, collectorDir, witness, pid)
-		cancel()
+		identity, err := awaitCollector(launchReadyCtx, collectorDir, witness, pid)
 		if err != nil {
 			return fail(fmt.Errorf("GDB did not establish an owned inferior; inspect %s: %w", log, err))
 		}
 		wantStart := strconv.FormatUint(identity.InferiorStart, 10)
-		send, closeFD, err := gdbPinOwnedPID(identity.InferiorPID)
+		send, closeFD, err := pinInferior(identity.InferiorPID)
 		if err != nil {
 			return fail(fmt.Errorf("GDB collector needs a working Linux pidfd for its inferior: %w", err))
 		}
 		if identity.GDBPID != pid || identity.InferiorStart == 0 || identity.GDBStart == 0 ||
-			namedProcessStart(identity.InferiorPID) != wantStart || strconv.FormatUint(identity.GDBStart, 10) != procStart {
+			processStart(identity.InferiorPID) != wantStart || strconv.FormatUint(identity.GDBStart, 10) != procStart {
 			closeFD()
 			return fail(errors.New("GDB/inferior identity changed after readiness"))
 		}
 		debuggerPID, debuggerStart = pid, procStart
 		inferiorSignal, closeInferior, pid, procStart = send, closeFD, identity.InferiorPID, wantStart
-		if err := collectorAcknowledge(collectorDir, identity); err != nil {
+		if err := acknowledge(collectorDir, identity, *allowMissingProbes); err != nil {
 			return fail(fmt.Errorf("acknowledge pinned GDB inferior: %w", err))
 		}
 	}
@@ -516,7 +555,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	status := 0
 	if namedOwner {
 		s := runtimeNamedState{CollectorDir: collectorDir, GDBPID: debuggerPID, GDBStart: debuggerStart, ProcStart: procStart, Witness: witness, Plugins: plugins, PreviewHelper: helper, PreviewStage: previewStage, MovianGo: standaloneGo, Name: *name, Profile: persistent, Log: log, Socket: socket, PID: pid, Started: true, LeaseHeld: true}
-		readyCtx, cancel := context.WithTimeout(ctx, *readyTimeout)
+		readyCtx, cancel := context.WithCancel(launchReadyCtx)
 		defer cancel()
 		tick := time.NewTicker(100 * time.Millisecond)
 	waitPort:
@@ -614,6 +653,10 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	if published && stopConn == nil {
 		select {
 		case e = <-wait:
+			if collectorDir != "" && processStart(pid) == procStart {
+				_ = signalInferior(syscall.SIGKILL)
+				return fail(errors.New("GDB exited before its owned inferior was confirmed gone"))
+			}
 			if e != nil {
 				return fail(e)
 			}
@@ -627,7 +670,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	}
 	select {
 	case <-wait:
-		if collectorDir != "" && namedProcessStart(pid) == procStart {
+		if collectorDir != "" && processStart(pid) == procStart {
 			_ = signalInferior(syscall.SIGKILL)
 			return fail(errors.New("GDB exited before its owned inferior was confirmed gone"))
 		}
@@ -643,7 +686,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			}
 		}
 		<-wait
-		if collectorDir != "" && namedProcessStart(pid) == procStart {
+		if collectorDir != "" && processStart(pid) == procStart {
 			return fail(errors.New("GDB stopped but its owned inferior was not confirmed gone"))
 		}
 		stopOK = status == 0
