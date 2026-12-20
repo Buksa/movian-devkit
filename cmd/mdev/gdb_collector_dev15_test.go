@@ -182,6 +182,9 @@ c.close()
 
 func TestGDBCollectorPrunesOnlyCompletedOwnedCaptures(t *testing.T) {
 	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	var completed []string
 	for i := 0; i < 7; i++ {
 		dir := filepath.Join(root, fmt.Sprintf("collector-%d", i+1))
