@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const version = "0.2.0-dev.11"
+const version = "0.2.0-dev.12"
 
 const usage = `mdev ` + version + `
 Usage:
