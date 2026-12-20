@@ -616,6 +616,7 @@ func lspContext(before string) lspCursorContext {
 type lspWorkspaceQuery struct {
 	root, query string
 	docs        []lspDocument
+	walk        func(string, fs.WalkDirFunc) error
 }
 
 func (s *lspServer) workspaceQuery(query string) lspWorkspaceQuery {
@@ -623,14 +624,18 @@ func (s *lspServer) workspaceQuery(query string) lspWorkspaceQuery {
 	for _, d := range s.docs {
 		docs = append(docs, d)
 	}
-	return lspWorkspaceQuery{s.root, query, docs}
+	walk := s.workspaceWalk
+	if walk == nil {
+		walk = filepath.WalkDir
+	}
+	return lspWorkspaceQuery{s.root, query, docs, walk}
 }
 
 func (q lspWorkspaceQuery) symbols() []lspObj {
 	needle := strings.ToLower(q.query)
 	out := []lspObj{}
 	visited := 0
-	_ = filepath.WalkDir(q.root, func(p string, e fs.DirEntry, err error) error {
+	_ = q.walk(q.root, func(p string, e fs.DirEntry, err error) error {
 		visited++
 		if visited > 20000 || len(out) >= 2000 {
 			return filepath.SkipAll

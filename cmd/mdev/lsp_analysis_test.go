@@ -46,6 +46,13 @@ type lspTestPeer struct {
 
 func startLSPTest(t *testing.T, args ...string) *lspTestPeer {
 	t.Helper()
+	return startLSPTestServer(t, func(ctx context.Context, in io.Reader, out, errs io.Writer) int {
+		return run(ctx, args, in, out, errs)
+	})
+}
+
+func startLSPTestServer(t *testing.T, serve func(context.Context, io.Reader, io.Writer, io.Writer) int) *lspTestPeer {
+	t.Helper()
 	req, input := io.Pipe()
 	reply, output := io.Pipe()
 	msgs := make(chan string, 128)
@@ -54,7 +61,7 @@ func startLSPTest(t *testing.T, args ...string) *lspTestPeer {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		defer output.Close()
-		code := run(ctx, args, req, output, stderr)
+		code := serve(ctx, req, output, stderr)
 		done <- code
 	}()
 	go func() {

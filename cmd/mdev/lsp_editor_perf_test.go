@@ -2,9 +2,11 @@ package main
 
 import (
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -90,6 +92,44 @@ func TestLSPPathCompletionCapsDirectoryScan(t *testing.T) {
 	raw := p.until(1500*time.Millisecond, func(raw string) bool { return strings.Contains(raw, `"id":2`) })
 	if n := strings.Count(raw, `"label":"cand`); n != lspPathEntryLimit {
 		t.Fatalf("completion returned %d labels, expected %d", n, lspPathEntryLimit)
+	}
+	p.finish()
+}
+
+func TestLSPWorkspaceWalkDoesNotBlockAnalysis(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX analyzer fixture")
+	}
+	root := t.TempDir()
+	analyzer := lspTestFile(t, filepath.Join(root, "analyzer"), "#!/bin/sh\nif [ \"$1\" = '--tokens' ]; then printf '{\"tokens\":[]}'; else printf '{\"ok\":true}'; fi\n", 0700)
+	lspTestFile(t, filepath.Join(root, "visible.view"), "", 0600)
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	defer unblock()
+	s := lspServer{
+		core: root, root: root, skin: root, analyzer: analyzer,
+		workspaceWalk: func(path string, fn fs.WalkDirFunc) error {
+			close(started)
+			<-release
+			return filepath.WalkDir(path, fn)
+		},
+	}
+	p := startLSPTestServer(t, s.serve)
+	p.init(root)
+	uri := lspURI(filepath.Join(root, "opened.view"))
+	p.open(uri, 1, "label;")
+	p.send("workspace/symbol", 2, lspObj{"query": "visible"})
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("workspace walk never started")
+	}
+	p.diag(uri, `"version":1`, 1500*time.Millisecond)
+	unblock()
+	raw := p.until(time.Second, func(raw string) bool { return strings.Contains(raw, `"id":2`) })
+	if !strings.Contains(raw, "visible.view") {
+		t.Fatal(raw)
 	}
 	p.finish()
 }

@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -56,6 +57,7 @@ type lspParams struct {
 type lspServer struct {
 	core, root, skin, analyzer string
 	metadataPath               string
+	workspaceWalk              func(string, fs.WalkDirFunc) error // nil uses filepath.WalkDir
 	meta                       lspMetadata
 	mu                         sync.Mutex // serializes editor state and diagnostic publication
 	analysis                   map[string]*lspDocAnalysis
