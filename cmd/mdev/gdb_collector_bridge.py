@@ -22,6 +22,10 @@ _CAPS = {
 _EVENT_BYTES = 16 << 20
 _EVENT_RESERVE = 64 << 10  # room for loss markers, inferior-exited and collector-final
 _THREAD_EVENT_CAP = 512
+# The pinned C core's Linux traphandler handles these signals and calls _exit(8).
+# A matching observed delivery is evidence of the cause, not a kernel signal exit.
+_FATAL_TRAP_SIGNALS = {"SIGABRT", "SIGBUS", "SIGFPE", "SIGILL", "SIGSEGV"}
+_FATAL_TRAP_EXIT = 8
 _TERMINATION_LINE = re.compile(r"^Program terminated with signal (SIG[A-Z0-9]+),", re.MULTILINE)
 
 
@@ -131,6 +135,7 @@ class _Collector:
         self.eject_tid = None
         self.essential = {}
         self.last_stop = None
+        self.stop_serial = 0
         self.closed = False
         self.written = 0
         self.truncated = set()
@@ -282,9 +287,14 @@ class _Collector:
         return False
 
     def stop(self, event):
+        self.stop_serial += 1
         self.last_stop = getattr(event, "stop_signal", None)
         if self.last_stop:
-            self.emit("collector", "inferior-stopped", None, {"signal": _text(self.last_stop)})
+            sig = getattr(signal, self.last_stop, None)
+            self.emit("collector", "inferior-stopped", None, {
+                "signal": _text(self.last_stop),
+                "signalNumber": int(sig) if isinstance(sig, signal.Signals) else None,
+            })
 
     def exited(self, event):
         # A stop alone is not a termination. On some GDB versions ExitedEvent
@@ -305,12 +315,19 @@ class _Collector:
     def deliver_signal(self, name):
         # LC_ALL=C is set by the collector launcher. Match only GDB's
         # terminal notification, never its ordinary "received signal" stop.
+        stopped = self.stop_serial if self.last_stop == name else None
+        previous_exit = self.exit
         message = gdb.execute("signal " + name, to_string=True)
         match = _TERMINATION_LINE.search(message or "")
         if self.exit is not None and match:
             sig = getattr(signal, match.group(1), None)
             if isinstance(sig, signal.Signals):
                 self.record_signal(sig)
+        elif (self.exit is not None and self.exit is not previous_exit
+              and stopped == self.stop_serial and name in _FATAL_TRAP_SIGNALS
+              and self.exit["exitCode"] == _FATAL_TRAP_EXIT):
+            self.exit.update(signal=name, signalNumber=int(getattr(signal, name)),
+                             signalEvidence="delivered-fatal-stop")
         if message:
             gdb.write(message)
 

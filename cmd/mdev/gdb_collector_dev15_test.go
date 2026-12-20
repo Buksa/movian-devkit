@@ -145,6 +145,7 @@ def execute(command, *, to_string):
         # Older GDB may lack $_exitsignal even with a witnessed ExitedEvent.
         c.exited(types.SimpleNamespace(exit_code=8))
         return "Program terminated with signal SIGABRT, Aborted.\n"
+    c.stop(types.SimpleNamespace(stop_signal="SIGABRT"))
     c.exited(types.SimpleNamespace(exit_code=8))
     return "Thread 1 received signal SIGABRT, Aborted.\n"
 gdb.execute = execute
@@ -177,6 +178,136 @@ c.close()
 				t.Fatalf("a mere stop became false signal evidence: %+v / %s", exit, out)
 			}
 		})
+	}
+}
+
+func TestGDBCollectorReplaysCTrapExit(t *testing.T) {
+	for _, mode := range []string{"delivered", "not-delivered", "unrelated-code"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, events := collectorRunPython(t, "mode = "+fmt.Sprintf("%q", mode)+"\n"+`
+# GDB 15.1 saw the initial SIGABRT stop but then a normal exit code
+# (_exit(8) in the C trap handler), not a terminal-signal notification.
+c.stop(types.SimpleNamespace(stop_signal="SIGABRT"))
+def execute(command, *, to_string):
+    assert command == "signal SIGABRT" and to_string
+    code = 7 if mode == "unrelated-code" else 8
+    c.exited(types.SimpleNamespace(exit_code=code))
+    return "[Inferior 1 (process 146885) exited with code %03o]\n" % code
+gdb.execute = execute
+if mode == "not-delivered":
+    c.exited(types.SimpleNamespace(exit_code=8))
+else:
+    c.deliver_signal("SIGABRT")
+c.close()
+`)
+			type row struct {
+				Event string
+				collectorExitEvidence
+			}
+			var stop, exit row
+			for _, raw := range strings.Split(strings.TrimSpace(string(events)), "\n") {
+				var r row
+				if err := json.Unmarshal([]byte(raw), &r); err != nil {
+					t.Fatal(err)
+				}
+				switch r.Event {
+				case "inferior-stopped":
+					stop = r
+				case "inferior-exited":
+					exit = r
+				}
+			}
+			if stop.Signal != "SIGABRT" || stop.SignalNumber != 6 {
+				t.Fatalf("incomplete stop telemetry: %+v", stop)
+			}
+			code := 8
+			if mode == "unrelated-code" {
+				code = 7
+			}
+			if err := collectorRecordExit(dir, "current-session", code, ""); err != nil {
+				t.Fatal(err)
+			}
+			var side, collected collectorExitEvidence
+			for name, dst := range map[string]*collectorExitEvidence{"inferior-exit.json": &side, "collector-exit.json": &collected} {
+				b, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal(b, dst); err != nil {
+					t.Fatal(err)
+				}
+				if name == "collector-exit.json" {
+					var footer struct{ InferiorExitCode *int }
+					if json.Unmarshal(b, &footer) != nil || footer.InferiorExitCode == nil || *footer.InferiorExitCode != code {
+						t.Fatalf("C crash handler exit code lost: %s", b)
+					}
+				}
+			}
+			for _, event := range []collectorExitEvidence{exit.collectorExitEvidence, side, collected} {
+				if event.ExitCode == nil || *event.ExitCode != code {
+					t.Fatalf("GDB code changed: %+v", event)
+				}
+				if mode == "delivered" {
+					if event.Signal != "SIGABRT" || event.SignalNumber != 6 || event.SignalEvidence != "delivered-fatal-stop" {
+						t.Fatalf("delivered SIGABRT missing or unqualified: %+v", event)
+					}
+				} else if event.Signal != "" || event.SignalNumber != 0 || event.SignalEvidence != "" {
+					t.Fatalf("unwitnessed cause reported: %+v", event)
+				}
+			}
+		})
+	}
+}
+
+func TestGDBCollectorExitEvidenceGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name, evidence string
+		want           bool
+	}{
+		{"valid-kernel-exit", `"exitCode":null,"signal":"SIGABRT","signalNumber":6`, true},
+		{"code-is-not-signal-exit", `"exitCode":8,"signal":"SIGABRT","signalNumber":6`, false},
+		{"malformed-signal-name", `"exitCode":null,"signal":"SIGABRT bogus","signalNumber":6`, false},
+		{"wrong-crash-signal-number", `"exitCode":8,"signal":"SIGABRT","signalNumber":7,"signalEvidence":"delivered-fatal-stop"`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			lspTestFile(t, filepath.Join(dir, "inferior-exit.json"), `{"sessionId":"current-session",`+tc.evidence+`}`, 0600)
+			if err := collectorRecordExit(dir, "current-session", 8, ""); err != nil {
+				t.Fatal(err)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "collector-exit.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got collectorExitEvidence
+			if err := json.Unmarshal(b, &got); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want && (got.Signal != "SIGABRT" || got.SignalNumber != 6) ||
+				!tc.want && (got.Signal != "" || got.SignalNumber != 0) {
+				t.Fatalf("incorrect signal evidence: %s", b)
+			}
+		})
+	}
+}
+
+func TestGDBCollectorDefaultByteReserve(t *testing.T) {
+	_, events := collectorRunPython(t, `
+# Simulate an existing stream near the actual production cutoff, without
+# overriding either production constant or writing a 16 MiB fixture.
+c.written = (16 << 20) - (64 << 10) - 512
+c.emit("fixture", "small", None)
+c.emit("fixture", "too-large-for-ordinary-budget", None, {"payload": "x"*640})
+c.exited(types.SimpleNamespace(exit_code=0))
+c.close()
+`)
+	for _, want := range []string{`"event":"small"`, `"reason":"byte-limit"`, `"event":"inferior-exited"`, `"event":"collector-final"`} {
+		if !strings.Contains(string(events), want) {
+			t.Fatalf("missing %s at default budget boundary: %s", want, events)
+		}
+	}
+	if strings.Contains(string(events), `"event":"too-large-for-ordinary-budget"`) {
+		t.Fatalf("ordinary event used reserved bytes: %s", events)
 	}
 }
 

@@ -308,13 +308,35 @@ func collectorVerifyProcWith(id collectorIdentity, readStart func(int) uint64, r
 }
 
 type collectorExitEvidence struct {
-	SessionID    string `json:"sessionId"`
-	Signal       string `json:"signal"`
-	SignalNumber int    `json:"signalNumber"`
-	ExitCode     *int   `json:"exitCode"`
+	SessionID      string `json:"sessionId"`
+	Signal         string `json:"signal"`
+	SignalNumber   int    `json:"signalNumber"`
+	SignalEvidence string `json:"signalEvidence"`
+	ExitCode       *int   `json:"exitCode"`
 }
 
 var collectorSignalName = regexp.MustCompile(`^SIG[A-Z0-9]+$`)
+
+// Keep GDB's actual exit code for the C crash handler; only accept a
+// recognized delivered signal with an explicit provenance marker.
+func (ev collectorExitEvidence) handledFatalStop() bool {
+	if ev.ExitCode == nil || *ev.ExitCode != 8 || ev.SignalEvidence != "delivered-fatal-stop" {
+		return false
+	}
+	switch ev.Signal {
+	case "SIGABRT":
+		return ev.SignalNumber == int(syscall.SIGABRT)
+	case "SIGBUS":
+		return ev.SignalNumber == int(syscall.SIGBUS)
+	case "SIGFPE":
+		return ev.SignalNumber == int(syscall.SIGFPE)
+	case "SIGILL":
+		return ev.SignalNumber == int(syscall.SIGILL)
+	case "SIGSEGV":
+		return ev.SignalNumber == int(syscall.SIGSEGV)
+	}
+	return false
+}
 
 func collectorRecordExit(dir, sessionID string, debuggerExit int, debuggerSignal string) error {
 	exit := struct {
@@ -322,6 +344,7 @@ func collectorRecordExit(dir, sessionID string, debuggerExit int, debuggerSignal
 		ExitCode         int    `json:"exitCode"`
 		Signal           string `json:"signal,omitempty"`
 		SignalNumber     int    `json:"signalNumber,omitempty"`
+		SignalEvidence   string `json:"signalEvidence,omitempty"`
 		DebuggerSignal   string `json:"debuggerSignal,omitempty"`
 		InferiorExitCode *int   `json:"inferiorExitCode,omitempty"`
 	}{SessionID: sessionID, ExitCode: debuggerExit, DebuggerSignal: debuggerSignal}
@@ -331,6 +354,8 @@ func collectorRecordExit(dir, sessionID string, debuggerExit int, debuggerSignal
 			exit.InferiorExitCode = ev.ExitCode
 			if ev.ExitCode == nil && ev.SignalNumber > 0 && ev.SignalNumber < 128 && collectorSignalName.MatchString(ev.Signal) {
 				exit.Signal, exit.SignalNumber = ev.Signal, ev.SignalNumber
+			} else if ev.handledFatalStop() {
+				exit.Signal, exit.SignalNumber, exit.SignalEvidence = ev.Signal, ev.SignalNumber, ev.SignalEvidence
 			}
 		}
 	}

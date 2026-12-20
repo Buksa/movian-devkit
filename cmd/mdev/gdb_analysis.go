@@ -33,6 +33,7 @@ type gdbAnalysisEvent struct {
 	ExitCode           *int
 	Signal             string
 	SignalNumber       *int
+	SignalEvidence     string
 	Suppressed         map[string]int
 	Errors             []string
 }
@@ -261,9 +262,16 @@ func deriveGDBAnalysis(events []gdbAnalysisEvent, inv gdbAnalysisInventory, plug
 			if e.SignalNumber != nil {
 				exit["signalNumber"] = *e.SignalNumber
 			}
+			if e.SignalEvidence == "delivered-fatal-stop" {
+				exit["signalEvidence"] = e.SignalEvidence
+			}
 			exits = append(exits, exit)
 		case "inferior-stopped":
-			stops = append(stops, map[string]any{"seq": e.Seq, "signal": e.Signal, "thread": key})
+			stop := map[string]any{"seq": e.Seq, "signal": e.Signal, "thread": key}
+			if e.SignalNumber != nil {
+				stop["signalNumber"] = *e.SignalNumber
+			}
+			stops = append(stops, stop)
 		case "thread-started", "thread-exited":
 			observedThreads = append(observedThreads, map[string]any{"seq": e.Seq, "event": e.Event, "thread": key, "name": gdbCleanString(e.Thread.Name), "evidence": "confirmed-dynamic"})
 		}
