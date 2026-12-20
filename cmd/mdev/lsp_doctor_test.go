@@ -99,7 +99,7 @@ func TestNativeLSPDoctorUsesTemporarySnapshot(t *testing.T) {
 	t.Setenv("TMP", tmp)
 	t.Setenv("TEMP", tmp)
 	f := newDoctorFixture(t, `case "$6" in
-  "$TMPDIR"/mdev-lsp-doctor-*/*) ;;
+  "$TMPDIR"/.movian-lsp-*) ;;
   *) exit 42 ;;
 esac
 `+doctorFakeAnalyzer)
