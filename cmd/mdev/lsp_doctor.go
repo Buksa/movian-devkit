@@ -25,9 +25,30 @@ var (
 	doctorSelectionMarker  = regexp.MustCompile(doctorSelectionPrefix + `\[([A-Za-z0-9_./ -]*)\]`)
 )
 
+func lspDoctorCanonicalPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	clean := filepath.Clean(path)
+	// Keep missing prerequisites in the list, including when an ancestor
+	// passed to the compiler was a symlink to this checkout.
+	for parent := filepath.Dir(clean); parent != "."; parent = filepath.Dir(parent) {
+		if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+			if tail, err := filepath.Rel(parent, clean); err == nil {
+				return filepath.Join(resolved, tail)
+			}
+		}
+		if filepath.Dir(parent) == parent {
+			break
+		}
+	}
+	return clean
+}
+
 // Use the first Make rule (not the -MP phony rules); tolerate GCC's escaped
 // spaces and line continuations. Compare only prerequisites inside the core.
 func lspDoctorPrereqs(data, root string) []string {
+	root = lspDoctorCanonicalPath(root)
 	data = strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\\\n", " ")
 	for _, line := range strings.Split(data, "\n") {
 		if strings.TrimSpace(line) == "" {
@@ -63,7 +84,7 @@ func lspDoctorPrereqs(data, root string) []string {
 			if !filepath.IsAbs(name) {
 				name = filepath.Join(root, name)
 			}
-			name = filepath.Clean(name)
+			name = lspDoctorCanonicalPath(name)
 			if rel, err := filepath.Rel(root, name); err == nil && rel != "." && filepath.IsLocal(rel) {
 				found = append(found, name)
 			}
@@ -121,7 +142,7 @@ func (s *lspServer) doctorAnalyzer() (detail string, err error) {
 	buildDir := filepath.Dir(s.analyzer)
 	for _, obj := range selection {
 		stem := strings.TrimSuffix(obj, ".o")
-		source := filepath.Join(s.core, filepath.FromSlash(stem+".c"))
+		source := lspDoctorCanonicalPath(filepath.Join(s.core, filepath.FromSlash(stem+".c")))
 		inputs[source] = true
 		depfile := filepath.Join(buildDir, filepath.FromSlash(stem+".d"))
 		data, e := lspReadRegular(depfile, 4<<20)
@@ -147,7 +168,7 @@ func (s *lspServer) doctorAnalyzer() (detail string, err error) {
 			return "", fmt.Errorf("analyzer build input missing or unreadable: %s", name)
 		}
 		if info.ModTime().After(st.ModTime()) {
-			return "", fmt.Errorf("analyzer is older than %s", name)
+			return "", fmt.Errorf("analyzer is older than %s (git checkout can update source timestamps)", name)
 		}
 	}
 	blob, err := lspReadRegular(s.analyzer, 128<<20)

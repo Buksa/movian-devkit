@@ -113,6 +113,50 @@ esac
 	}
 }
 
+func TestNativeLSPDoctorAcceptsSymlinkedPrerequisites(t *testing.T) {
+	f := newDoctorFixture(t, doctorFakeAnalyzer)
+	alias := filepath.Join(t.TempDir(), "build path")
+	doctorMust(t, os.Symlink(f.root, alias))
+
+	// The compiler recorded its original spelling of the checkout. Passing
+	// either spelling to the CLI must not change source or header checks.
+	escape := func(path string) string {
+		return strings.ReplaceAll(filepath.ToSlash(path), " ", "\\ ")
+	}
+	writeDepfile := func(prereqs ...string) {
+		t.Helper()
+		rule := "build.debug/src/a.o:"
+		for _, path := range prereqs {
+			rule += " " + escape(path)
+		}
+		doctorMust(t, os.WriteFile(f.depfile, []byte(rule+"\n"), 0600))
+	}
+	source := filepath.Join(alias, "src", "a.c")
+	header := filepath.Join(alias, "src", "a header.h")
+	writeDepfile(source, header)
+	bin := buildTestMdev(t)
+	for _, root := range []string{f.root, alias} {
+		v := f
+		v.root = root
+		out, err := v.run(bin)
+		if err != nil || !bytes.Contains(out, []byte("OK movian-analyze")) {
+			t.Fatalf("doctor with --core %s: %v, output: %s", root, err, out)
+		}
+	}
+	doctorTouchFuture(t, f.header)
+	if out, err := f.run(bin); err == nil || !bytes.Contains(out, []byte("a header.h (git checkout")) {
+		t.Fatalf("doctor did not check symlinked header freshness: %v, output: %s", err, out)
+	}
+	doctorMust(t, os.Remove(f.header))
+	if out, err := f.run(bin); err == nil || !bytes.Contains(out, []byte("build input missing")) {
+		t.Fatalf("doctor ignored a removed dependency behind a symlink: %v, output: %s", err, out)
+	}
+	writeDepfile(header)
+	if out, err := f.run(bin); err == nil || !bytes.Contains(out, []byte("missing source prerequisite")) {
+		t.Fatalf("doctor accepted a rule missing its source: %v, output: %s", err, out)
+	}
+}
+
 func TestNativeLSPDoctorRejectsStaleBuildAndBrokenProbes(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX analyzer fixture")
