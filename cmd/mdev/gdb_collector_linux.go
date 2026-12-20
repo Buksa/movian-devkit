@@ -16,7 +16,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -144,7 +143,7 @@ func collectorCommand(gdbPath, core, captureDir, sessionID string, runtimeArgv [
 		"-ex", "set startup-with-shell off", "-ex", "set disable-randomization off",
 		"-ex", "set pagination off", "-ex", "set confirm off",
 		"-ex", "handle SIGINT nostop noprint pass", "-ex", "handle SIGTERM nostop noprint pass",
-		"-ex", "handle SIGPIPE nostop noprint pass", "-ex", "handle SIGSTOP stop noprint pass",
+		"-ex", "handle SIGPIPE nostop noprint pass", "-ex", "handle SIGSTOP stop print pass",
 		"-ex", "python import os; exec(compile(open(os.path.join(os.environ['MDEV_GDB_STATE'],'collector.py'),'rb').read(),'mdev-gdb-collector','exec'),{'__name__':'mdev_gdb_collector'})",
 		"-ex", "python import os; exec(compile(open(os.path.join(os.environ['MDEV_GDB_STATE'],'wedge.py'),'rb').read(),'mdev-gdb-wedge','exec'),{'__name__':'mdev_gdb_wedge'})",
 		"-ex", "mdev-collector-start", "-ex", "mdev-wedge-loop", "-ex", "mdev-collector-final",
@@ -189,7 +188,15 @@ func collectorReady(ctx context.Context, captureDir, sessionID string, gdbPID in
 
 func collectorReadIdentity(captureDir, sessionID string, gdbPID int, gdbStart uint64) (collectorIdentity, error) {
 	var id collectorIdentity
-	data, err := lspReadRegular(filepath.Join(captureDir, "ready.json"), 4096)
+	readyPath := filepath.Join(captureDir, "ready.json")
+	info, err := os.Lstat(readyPath)
+	if err != nil {
+		return id, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return id, errors.New("collector readiness is not a private regular file")
+	}
+	data, err := lspReadRegular(readyPath, 4096)
 	if err != nil {
 		return id, err
 	}
@@ -205,6 +212,9 @@ func collectorReadIdentity(captureDir, sessionID string, gdbPID int, gdbStart ui
 }
 
 func collectorVerifyProc(id collectorIdentity) error {
+	if id.InferiorPID < 2 || id.GDBPID < 2 || id.InferiorPID == id.GDBPID || id.GDBStart == 0 || id.InferiorStart == 0 {
+		return errors.New("invalid launch-attached collector identity")
+	}
 	readStart := func(pid int) uint64 {
 		v, _ := strconv.ParseUint(namedProcessStart(pid), 10, 64)
 		return v
@@ -230,14 +240,4 @@ func collectorVerifyProc(id collectorIdentity) error {
 		return errors.New("inferior is not the same owned child traced by launch-attached GDB")
 	}
 	return nil
-}
-
-func collectorCommandSignal(cmd *exec.Cmd) string {
-	if cmd == nil || cmd.ProcessState == nil {
-		return ""
-	}
-	if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && status.Signaled() {
-		return status.Signal().String()
-	}
-	return ""
 }
