@@ -185,16 +185,19 @@ supervises the owned instance; the embedded Python bridge runs only inside
 GDB. No ptrace sysctl is changed.
 
 ```sh
-mdev gdb capture --name lscapture --core /checkout/movian  # trace path on stderr
+mdev gdb capture --name lscapture --core /checkout/movian --display :191  # trace path on stderr
 mdev stop --name lscapture
 mdev gdb analyze --core /checkout/movian /path/to/events.jsonl
 
-mdev gdb scenario s3 --name reload-test --core /checkout/movian
-mdev gdb scenario s4 --name quit-test --core /checkout/movian
+mdev gdb scenario s3 --name reload-test --core /checkout/movian --display :191
+mdev gdb scenario s4 --name quit-test --core /checkout/movian --display :191
 ```
 
 S3 reloads the test plugin and requests Quit; S4 checks natural shutdown. Use
-unused names. Offline analysis returns a JSON evidence report; exit zero
+unused names. In these examples, `:191` is an already-running local Xvfb.
+Both GDB launch commands accept the same `--display` selector as `run`.
+GDB lifecycle collection still requires C Movian. Offline analysis returns
+a JSON evidence report; exit zero
 means it parsed, not that resource balance was proven. Missing evidence is
 reported as indeterminate. Stack-only service correlations are diagnostic,
 not counted toward parity. All in-window context-less service/resource
@@ -257,8 +260,10 @@ observation, not a live liveness check.
 For an already-running Xvfb, select its display explicitly, for example
 `mdev run --name dev --display :191 -p .`. Named smoke auto-start also
 accepts `--display :191`. These launches set the child's `DISPLAY`,
-remove inherited `WAYLAND_DISPLAY`, and set `GLFW_PLATFORM=x11`. Without
-`--display`, the display environment is inherited unchanged. Smoke will
+remove inherited `WAYLAND_DISPLAY`, and set `GLFW_PLATFORM=x11`.
+Only an explicit `--display` selects a display: config does not select
+one, and DevKit does not start or auto-select Xvfb for these launches.
+Without the flag, the display environment is inherited unchanged. Smoke will
 not change the display of an existing session; preview attaches to its
 named session and uses that session's display. Headless X11 runs do not
 exercise Movian Go's Wayland-only paths.

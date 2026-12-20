@@ -46,9 +46,10 @@ func TestNamedHandshakeDiagnosticFixture(t *testing.T) {
 		t.Fatal("missing fixture receipt fd")
 	}
 	defer receipt.Close()
-	// Simulate the diagnostic becoming readable just after the old
-	// readiness-plus-cleanup deadline, but well inside the new margin.
-	time.Sleep(collectorUnackedGrace + time.Second)
+	// Require nearly the full five-second receipt margin. Keep the
+	// offset independent of the production margin so shrinking it to one
+	// second cannot silently make this fixture quicker as well.
+	time.Sleep(collectorUnackedGrace + 4*time.Second)
 	fmt.Fprintln(receipt, "mdev: GDB did not establish an owned inferior; fixture startup deadline exceeded")
 }
 
