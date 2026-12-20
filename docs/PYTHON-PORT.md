@@ -982,7 +982,9 @@ not verify exit signal telemetry or display isolation.
   binary discovery or launch. Fixture cleanup joins the client and
   drains its own subprocesses; on Linux the package test runner fails if
   its run-marked descendants survive cleanup. This is test-only isolation
-  and does not inspect or stop other Movian sessions.
+  and does not inspect or stop other Movian sessions. On other hosts tests
+  still isolate their environment and clean up direct children, without the
+  Linux procfs audit.
 - `run --display :N` and smoke's named auto-launch use that local X11
   display, remove ambient `WAYLAND_DISPLAY`, and set
   `GLFW_PLATFORM=x11`. No selector leaves the environment alone.
@@ -1027,6 +1029,13 @@ not verify exit signal telemetry or display isolation.
 
 ### Dev.16 verification and owner re-run
 
+- The guard reversions for exit telemetry, reserved bytes, pruning, ACK,
+  held-stop identity, post-failure HTTP, service inference, display
+  selection, timeout cap and handshake margin failed their mapped tests.
+  The C exit test replays the observed stop/deliver/exit sequence; it does
+  not substitute for real GDB. A hung fixture debugger was also exercised
+  through the packaged CLI: the startup diagnostic survived and the
+  exact child was reaped.
 - On Linux, gate with Go **1.23.12** and `env -u DISPLAY -u WAYLAND_DISPLAY`:
   `go vet ./...`, `go test -count=1 ./...`, `go test -race -count=1 ./...`,
   and `go build ./cmd/mdev`. Release builds target Linux amd64, Darwin arm64,
