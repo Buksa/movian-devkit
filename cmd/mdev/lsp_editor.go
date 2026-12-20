@@ -687,9 +687,17 @@ func (s *lspServer) documentSymbols(d lspDocument) []lspOutlineSymbol {
 	tokens := s.editorTokens(d)
 	symbolDocument := d
 	if tokens == nil {
+		// Cold buffers consisting only of macro declarations need no second
+		// token pass. All non-macro outline kinds require one of these anchors.
+		if !strings.ContainsAny(d.Text, "(:") && !strings.Contains(d.Text, "include") && !strings.Contains(d.Text, "import") {
+			return out
+		}
 		tokens = lspLocalTokens(d)
 	} else {
 		symbolDocument.Text = s.editorTokenText(d)
+	}
+	if len(tokens) == 0 {
+		return out
 	}
 	return s.symbolsFromTokens(symbolDocument, tokens, out)
 }

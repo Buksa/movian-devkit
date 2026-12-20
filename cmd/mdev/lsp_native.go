@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
 )
 
 type lspObj = map[string]any
@@ -430,7 +429,16 @@ func lspConfined(path string, roots ...string) string {
 func lspRange(line, a, b int) lspObj {
 	return lspObj{"start": lspObj{"line": line, "character": a}, "end": lspObj{"line": line, "character": b}}
 }
-func lspLen(s string) int { return len(utf16.Encode([]rune(s))) }
+func lspLen(s string) int {
+	var n int
+	for _, r := range s {
+		n++
+		if r > 0xffff {
+			n++
+		}
+	}
+	return n
+}
 func lspLine(d lspDocument, line int) string {
 	lines := strings.Split(strings.ReplaceAll(d.Text, "\r\n", "\n"), "\n")
 	if line < 0 || line >= len(lines) {
