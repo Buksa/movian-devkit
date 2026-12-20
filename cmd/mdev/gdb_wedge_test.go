@@ -201,7 +201,7 @@ func TestGDBWedgeCollectorRejectsStaleIdentitiesAndPaths(t *testing.T) {
 }
 
 func TestGDBWedgeReactiveObservations(t *testing.T) {
-	for _, name := range []string{"missing", "ptrace", "timeout", "no-frames", "exited", "success"} {
+	for _, name := range []string{"missing", "ptrace", "timeout", "no-frames", "exited", "traced", "success"} {
 		t.Run(name, func(t *testing.T) {
 			dir, bundle, target, ops := gdbWedgeFixture(t)
 			target.Collector = false
@@ -209,6 +209,9 @@ func TestGDBWedgeReactiveObservations(t *testing.T) {
 			runs := 0
 			ops.identity = func(p int) (string, int) {
 				if p == target.PID && !(name == "exited" && runs > 0) {
+					if name == "traced" {
+						return target.Start, 9876
+					}
 					return target.Start, 0
 				}
 				return "", -1
@@ -237,10 +240,10 @@ func TestGDBWedgeReactiveObservations(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 			defer cancel()
 			got := gdbWedgeCaptureWith(ctx, dir, bundle, target, ops)
-			want := map[string]string{"missing": "missing-gdb", "ptrace": "error", "timeout": "timeout", "no-frames": "no-frames", "exited": "error", "success": "success"}[name]
+			want := map[string]string{"missing": "missing-gdb", "ptrace": "error", "timeout": "timeout", "no-frames": "no-frames", "exited": "error", "traced": "error", "success": "success"}[name]
 			data, err := os.ReadFile(got.DumpPath)
 			if got.Status != want || err != nil || (name == "ptrace" && !strings.Contains(string(data), "Operation not permitted")) ||
-				(name == "exited" && got.TargetAlive) || (name == "missing" && runs != 0) {
+				(name == "exited" && got.TargetAlive) || ((name == "missing" || name == "traced") && runs != 0) {
 				t.Fatalf("%#v runs=%d data=%s err=%v", got, runs, data, err)
 			}
 		})
@@ -280,7 +283,7 @@ sys.modules['gdb']=g
 os.environ.update(MDEV_GDB_STATE='/fake',MDEV_GDB_SESSION='session')
 namespace={}
 exec(compile(open(sys.argv[1],'rb').read(),sys.argv[1],'exec'),namespace)
-namespace['_request'] = lambda pid,sender: {'request_id':'fresh'} if sender == 10 and 'fresh' not in namespace['_processed'] else None
+namespace['_request'] = lambda pid,sender,allow_expired=False: {'request_id':'fresh','expires_ns':10**30} if sender == 10 and 'fresh' not in namespace['_processed'] else None
 namespace['_dump'] = lambda req: {'released':False}
 g.parse_and_eval=lambda expr: 10
 controller=namespace['MdevWedgeLoop']()
@@ -289,6 +292,7 @@ for sig, expected in [('SIGSEGV','signal SIGSEGV'),('SIGABRT','signal SIGABRT'),
     g.events.stop.cb(types.SimpleNamespace(stop_signal=sig))
     controller.invoke('',False)
     assert commands[-1]==expected, commands
+namespace['_hold_unrelated_stop_actual'] = namespace['_hold_unrelated_stop']
 namespace['_hold_unrelated_stop'] = lambda pid:commands.append(('held',pid))
 for sender in [10,99]:
     state.pid=123
@@ -296,6 +300,33 @@ for sender in [10,99]:
     g.events.stop.cb(types.SimpleNamespace(stop_signal='SIGSTOP'))
     controller.invoke('',False)
     assert commands[-1]==('held',123) and 'detach' not in commands, commands
+namespace['_request'] = lambda pid,sender,allow_expired=False: {'request_id':'expired','expires_ns':0} if sender == 10 and allow_expired else None
+namespace['_dump'] = lambda req: (_ for _ in ()).throw(AssertionError("expired stop must not collect frames"))
+state.pid=123
+g.parse_and_eval=lambda expr: 10
+g.events.stop.cb(types.SimpleNamespace(stop_signal='SIGSTOP'))
+controller.invoke('',False)
+assert commands[-1]=='signal 0' and 'expired' in namespace['_processed'], commands
+assert namespace['_pending']['frame_count']==0 and namespace['_pending']['status']=='error'
+
+# Exercise the actual held-stop loop (no real PID or wall-clock sleep).
+import io
+namespace['_proc']=lambda pid:('birth',os.getpid())
+namespace['open']=lambda *a,**k:io.StringIO('123 (fixture) t')
+def unexpected_sleep(_):
+    raise AssertionError("expired or orphaned hold did not end")
+namespace['time']=types.SimpleNamespace(monotonic=iter([0.0,31.0]).__next__,
+                                         sleep=unexpected_sleep)
+os.getppid=lambda: namespace['_SUPERVISOR']
+state.pid=123
+hold=namespace['_hold_unrelated_stop_actual']
+hold(123)
+assert commands[-1]=='kill', commands
+namespace['time']=types.SimpleNamespace(monotonic=lambda:0.0,sleep=unexpected_sleep)
+os.getppid=lambda: -1
+state.pid=123
+hold(123)
+assert commands[-1]=='kill', commands
 `
 	cmd := exec.Command(python, "-c", code, bridge)
 	if b, err := cmd.CombinedOutput(); err != nil {
@@ -355,6 +386,11 @@ for key,value in dict(protocol='wrong',session_id='wrong',gdb_pid=gpid+9,
                       expires_ns=now-1000000000).items():
     write(dict(req,**{key:value}))
     assert n['_request'](pid,sender) is None,key
+late=dict(req,created_ns=now-2000000000,expires_ns=now-1000000000)
+write(late)
+assert n['_request'](pid,sender) is None
+assert n['_request'](pid,sender,allow_expired=True)==late
+assert n['_request'](pid,sender+9,allow_expired=True) is None
 write(req)
 assert n['_request'](pid,sender+9) is None
 starts[pid]=('inferior-birth',gpid+8)
@@ -366,5 +402,51 @@ assert n['_request'](pid,sender) is None
 	cmd := exec.Command(python, "-c", code, bridge)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("bridge protocol: %v: %s", err, b)
+	}
+}
+
+func TestGDBWedgeRetainsLateStopWitness(t *testing.T) {
+	dir, bundle, target, ops := gdbWedgeFixture(t)
+	signals := 0
+	ops.pin = func(int) (func() error, func(), error) {
+		return func() error {
+			signals++
+			if signals > 1 {
+				gdbWedgeReplyTo(t, dir, nil, "Thread 1\n#0 in recorded\n", false)
+			}
+			return nil
+		}, func() {}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Millisecond)
+	defer cancel()
+	first := gdbWedgeCaptureWith(ctx, dir, bundle, target, ops)
+	if first.Status != "timeout" || signals != 1 {
+		t.Fatalf("first timed-out request: %#v / %d", first, signals)
+	}
+	path := filepath.Join(dir, "wedge-request.json")
+	old, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal("late-stop witness lost:", err)
+	}
+	bundle2 := t.TempDir()
+	if err := os.Chmod(bundle2, 0700); err != nil {
+		t.Fatal(err)
+	}
+	next := gdbWedgeCaptureWith(context.Background(), dir, bundle2, target, ops)
+	current, err := os.ReadFile(path)
+	if next.Status == "success" || !strings.Contains(next.Detail, "unreleased stop request") ||
+		signals != 1 || err != nil || string(current) != string(old) {
+		t.Fatalf("outstanding witness overwritten: %#v / %d / %v", next, signals, err)
+	}
+	gdbWedgeReplyTo(t, dir, func(r *gdbWedgeReply) {
+		r.Status, r.Frames, r.Threads = "error", 0, 0
+	}, "", false)
+	bundle3 := t.TempDir()
+	if err := os.Chmod(bundle3, 0700); err != nil {
+		t.Fatal(err)
+	}
+	final := gdbWedgeCaptureWith(context.Background(), dir, bundle3, target, ops)
+	if final.Status != "success" || signals != 2 {
+		t.Fatalf("acknowledged old request blocked next stop: %#v / %d", final, signals)
 	}
 }

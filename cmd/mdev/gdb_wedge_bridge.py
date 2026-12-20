@@ -8,6 +8,8 @@ import time
 PROTOCOL = "mdev-wedge-v1"
 STATE = os.environ["MDEV_GDB_STATE"]
 SESSION = os.environ["MDEV_GDB_SESSION"]
+_SUPERVISOR = os.getppid()
+_HOLD_LIMIT = 30.0
 _stop = (None, None)
 _pending = None
 _processed = set()
@@ -65,7 +67,7 @@ def _record_continue(_event):
             gdb.write("mdev wedge response: %s\n" % err, gdb.STDERR)
 
 
-def _request(pid, sender):
+def _request(pid, sender, allow_expired=False):
     root = os.lstat(STATE)
     if (os.path.realpath(STATE) != STATE or not stat.S_ISDIR(root.st_mode)
             or root.st_uid != os.geteuid() or root.st_mode & 0o077):
@@ -92,7 +94,8 @@ def _request(pid, sender):
     now = time.time_ns()
     created, expiry = req.get("created_ns"), req.get("expires_ns")
     if not (isinstance(created, int) and isinstance(expiry, int)
-            and created <= now <= expiry and 0 < expiry - created <= 8_000_000_000):
+            and created <= now and (allow_expired or now <= expiry)
+            and 0 < expiry - created <= 8_000_000_000):
         return None
     start, tracer = _proc(pid)
     if (tracer != gpid or start != req.get("inferior_start")
@@ -165,7 +168,14 @@ def _hold_unrelated_stop(pid):
     # longer be resumed, so let GDB finish in that case.
     try:
         before = _proc(pid)
+        deadline = time.monotonic() + _HOLD_LIMIT
         while before[1] == os.getpid() and _proc(pid) == before:
+            if os.getppid() != _SUPERVISOR or time.monotonic() >= deadline:
+                # GDB's own traced inferior only; never use its numeric PID
+                # to signal some other process after an identity change.
+                if gdb.selected_inferior().pid == pid and _proc(pid) == before:
+                    gdb.execute("kill")
+                return
             with open("/proc/%d/stat" % pid, "r", encoding="utf-8", errors="replace") as inp:
                 if inp.read(8192).rsplit(")", 1)[1].split()[0] in ("Z", "X"):
                     return
@@ -188,12 +198,16 @@ class MdevWedgeLoop(gdb.Command):
             req = None
             if stop == "SIGSTOP":
                 try:
-                    req = _request(pid, sender)
-                except (OSError, ValueError, TypeError, AttributeError, IndexError, StopIteration):
+                    req = _request(pid, sender, allow_expired=True)
+                except Exception:
                     pass
             if req is not None:
                 _processed.add(req["request_id"])
-                _pending = _dump(req)
+                if time.time_ns() <= req["expires_ns"]:
+                    _pending = _dump(req)
+                else:
+                    _pending = dict(req, status="error", detail="expired request; matched stop released without capture",
+                                    frame_count=0, thread_count=0, released=False)
                 _stop = (None, None)
                 try:
                     gdb.execute("signal 0")
@@ -210,7 +224,11 @@ class MdevWedgeLoop(gdb.Command):
                 _hold_unrelated_stop(pid)
                 return
             if stop and stop.startswith("SIG") and stop[3:].isalnum():
-                gdb.execute("signal " + stop)
+                deliver = getattr(gdb, "_mdev_deliver_signal", None)
+                if callable(deliver):
+                    deliver(stop)
+                else:
+                    gdb.execute("signal " + stop)
             return
 
 

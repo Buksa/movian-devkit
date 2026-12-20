@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -303,6 +304,19 @@ func gdbWedgeAttached(ctx context.Context, stateDir string, t gdbWedgeTarget, op
 	}
 	request := filepath.Join(dir, "wedge-request.json")
 	response := filepath.Join(dir, "wedge-response.json")
+	// A sent request remains the bridge's witness for a late SIGSTOP.
+	// Never let another caller overwrite it before the bridge releases it.
+	if previous, readErr := gdbWedgeRead(request, 8192); readErr == nil {
+		var old gdbWedgeRequest
+		var ack gdbWedgeReply
+		ackBytes, ackErr := gdbWedgeRead(response, 16<<10)
+		if json.Unmarshal(previous, &old) != nil || ackErr != nil ||
+			json.Unmarshal(ackBytes, &ack) != nil || ack.gdbWedgeRequest != old || !ack.Released {
+			return fail(errors.New("collector still has an unreleased stop request"))
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return fail(fmt.Errorf("previous collector request: %w", readErr))
+	}
 	dump := filepath.Join(dir, req.DumpName)
 	defer os.Remove(dump)
 	f, err := os.CreateTemp(dir, "request-*.tmp")
@@ -317,13 +331,19 @@ func gdbWedgeAttached(ctx context.Context, stateDir string, t gdbWedgeTarget, op
 	if err != nil {
 		return fail(err)
 	}
-	defer os.Remove(request)
+	retainRequest := false
+	defer func() {
+		if !retainRequest {
+			_ = os.Remove(request)
+		}
+	}()
 	if err = revalidate(); err != nil {
 		return fail(err)
 	}
 	if err = signal(); err != nil {
 		return fail(fmt.Errorf("could not request diagnostic stop: %w", err))
 	}
+	retainRequest = true
 	tick := time.NewTicker(ops.poll)
 	defer tick.Stop()
 	for {
@@ -333,6 +353,9 @@ func gdbWedgeAttached(ctx context.Context, stateDir string, t gdbWedgeTarget, op
 		}
 		var reply gdbWedgeReply
 		if err == nil && json.Unmarshal(b, &reply) == nil && reply.gdbWedgeRequest == req {
+			if reply.Released {
+				retainRequest = false
+			}
 			// A matched response only describes a snapshot if produced strictly
 			// within this request's deadline, by the still-witnessed session.
 			if ctx.Err() != nil {
@@ -431,28 +454,16 @@ func (b *gdbWedgeBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+//go:embed gdb_reactive_bridge.py
+var gdbReactiveBridge string
+
 func gdbWedgeRun(ctx context.Context, path string, pid int, start string) ([]byte, error) {
 	if _, err := strconv.ParseUint(start, 10, 64); err != nil {
 		return nil, errors.New("invalid inferior birth identity")
 	}
 	// Repeat PID birth and tracer verification in GDB directly before its
 	// attach, not just before starting GDB (which can load slowly).
-	code := fmt.Sprintf(`import gdb
-p=%d
-def read(k):
-    with open('/proc/%%d/%%s'%%(p,k)) as f: return f.read()
-def valid():
-    return read('stat').rsplit(')',1)[1].split()[19]=='%s'
-if not valid() or not any(x.split()==['TracerPid:', '0'] for x in read('status').splitlines()):
-    raise gdb.GdbError('mdev inferior birth/tracer changed')
-gdb.execute('attach %%d'%%p)
-try:
-    if not valid():
-        raise gdb.GdbError('inferior birth changed at attach')
-    gdb.execute('thread apply all bt 24')
-finally:
-    gdb.execute('detach')
-`, pid, start)
+	code := fmt.Sprintf("import gdb\np=%d\nexpected=%q\n", pid, start) + gdbReactiveBridge
 	cmd := exec.CommandContext(ctx, path, "--nx", "-q", "-batch", "-iex", "set auto-load off",
 		"-ex", "set confirm off", "-ex", "set print frame-arguments none", "-ex", "python exec("+strconv.Quote(code)+")")
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "DEBUGINFOD_URLS=")
