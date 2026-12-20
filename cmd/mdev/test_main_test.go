@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const testRunMarker = "MDEV_TEST_RUN_MARKER"
@@ -45,6 +49,10 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(func() int {
 		defer os.RemoveAll(root)
+		if err := preserveTestGoPaths(); err != nil {
+			fmt.Fprintln(os.Stderr, "preserve Go build paths:", err)
+			return 1
+		}
 		if err := isolateMdevTests(root); err != nil {
 			fmt.Fprintln(os.Stderr, "isolate mdev tests:", err)
 			return 1
@@ -66,8 +74,45 @@ func TestMain(m *testing.M) {
 	}())
 }
 
+// Capture Go's effective paths before changing the home and XDG directories.
+// Keep explicit overrides, and don't use GOTOOLCHAIN auto-selection for this lookup.
+func preserveTestGoPaths() error {
+	var missing []string
+	for _, key := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
+		if os.Getenv(key) == "" {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		return nil // Running a prebuilt test binary without Go remains supported.
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", append([]string{"env", "-json"}, missing...)...)
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	out, err := cmd.Output()
+	if err != nil {
+		return err
+	}
+	var paths map[string]string
+	if err := json.Unmarshal(out, &paths); err != nil {
+		return err
+	}
+	for _, key := range missing {
+		if paths[key] != "" {
+			if err := os.Setenv(key, paths[key]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func isolateMdevTests(root string) error {
-	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR"} {
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "TMPDIR"} {
 		dir := filepath.Join(root, strings.ToLower(key))
 		if err := os.Mkdir(dir, 0700); err != nil {
 			return err
@@ -86,7 +131,7 @@ func isolateMdevTests(root string) error {
 	for _, key := range []string{
 		"MOVIAN_CORE", "MOVIAN_DEVKIT", "MOVIAN_SDK_CONFIG", "MOVIAN_SDK_ROOT",
 		"MOVIAN_TYPES_PATH", "MOVIAN_SMOKES_PATH", "MOVIAN_VIEWDOC_PATH",
-		"DISPLAY", "WAYLAND_DISPLAY", "GLFW_PLATFORM", testFixtureMarker,
+		"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE", "XAUTHORITY", "GLFW_PLATFORM", testFixtureMarker,
 	} {
 		if err := os.Unsetenv(key); err != nil {
 			return err
