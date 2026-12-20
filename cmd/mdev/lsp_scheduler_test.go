@@ -371,3 +371,32 @@ exit 7
 		})
 	}
 }
+
+// The save sends the identical buffer and changes no tracked file. Only
+// clearing retryAt on the new generation can run before the old retry.
+func TestLSPSameTextSaveCancelsRetryDeadline(t *testing.T) {
+	_, root, _, p := testLSPEnvironment(t, `
+if test -e "$LSP_FIX_ROOT/fixed"; then
+    printf '{"ok":true}'
+    exit 0
+fi
+if test -e "$LSP_FIX_ROOT/first-failure"; then
+    exit 8
+fi
+touch "$LSP_FIX_ROOT/first-failure"
+exit 7
+`)
+	uri := lspURI(filepath.Join(root, "same.js"))
+	const src = "var works = true;"
+	p.open(uri, 7, src)
+	p.diag(uri, "exit status 8", 4*time.Second)
+	lspTestFile(t, filepath.Join(root, "fixed"), "", 0600)
+	p.send("textDocument/didSave", 0, lspObj{
+		"textDocument": lspObj{"uri": uri}, "text": src,
+	})
+	raw := p.diag(uri, `"diagnostics":[]`, 2*time.Second)
+	if !strings.Contains(raw, `"version":7`) {
+		t.Fatalf("successful save did not clear the same buffer: %s", raw)
+	}
+	p.finish()
+}

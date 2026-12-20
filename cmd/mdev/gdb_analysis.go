@@ -32,6 +32,7 @@ type gdbAnalysisEvent struct {
 	Armed, Unbound     []string
 	ExitCode           *int
 	Signal             string
+	SignalNumber       *int
 	Suppressed         map[string]int
 	Errors             []string
 }
@@ -120,6 +121,8 @@ func readGDBAnalysisEvents(ctx context.Context, input io.Reader) ([]gdbAnalysisE
 			installed = true
 		case "collector-final":
 			finalized = true
+		case "capture-truncated":
+			complete = false
 		}
 		if len(events) >= gdbAnalysisMaxEvents {
 			return nil, false, errors.New("event count exceeds 100000")
@@ -254,7 +257,11 @@ func deriveGDBAnalysis(events []gdbAnalysisEvent, inv gdbAnalysisInventory, plug
 		}
 		switch e.Event {
 		case "inferior-exited":
-			exits = append(exits, map[string]any{"seq": e.Seq, "exitCode": e.ExitCode, "signal": e.Signal})
+			exit := map[string]any{"seq": e.Seq, "exitCode": e.ExitCode, "signal": e.Signal}
+			if e.SignalNumber != nil {
+				exit["signalNumber"] = *e.SignalNumber
+			}
+			exits = append(exits, exit)
 		case "inferior-stopped":
 			stops = append(stops, map[string]any{"seq": e.Seq, "signal": e.Signal, "thread": key})
 		case "thread-started", "thread-exited":
@@ -506,6 +513,7 @@ type gdbBalanceCount struct {
 	Destroyed int      `json:"destroyed"`
 	Delta     int      `json:"delta"`
 	Status    string   `json:"status"`
+	Parity    string   `json:"reloadParity,omitempty"`
 	Issues    []string `json:"coverageIssues"`
 	Inferred  int      `json:"operationsCorrelatedByStack"`
 }
@@ -524,7 +532,7 @@ func deriveGDBBalance(events []gdbAnalysisEvent, hint string, complete bool) map
 			}
 		case "rate-limited":
 			windowIssues[e.Category] = true
-		case "probe-error", "collector-error":
+		case "probe-error", "collector-error", "capture-truncated":
 			windowIssues["*"] = true
 		case "collector-final":
 			if len(e.Errors) != 0 {
@@ -554,7 +562,8 @@ func deriveGDBBalance(events []gdbAnalysisEvent, hint string, complete bool) map
 		}
 	}
 	windows := []map[string]any{}
-	overall := "balanced"
+	overall := "reload-parity"
+	parity := "equal"
 	if len(reloads) == 0 {
 		overall = "indeterminate"
 	}
@@ -570,18 +579,22 @@ func deriveGDBBalance(events []gdbAnalysisEvent, hint string, complete bool) map
 		windows = append(windows, win)
 		if win["status"] == "indeterminate" {
 			overall = "indeterminate"
-		} else if win["status"] == "imbalanced" && overall == "balanced" {
-			overall = "imbalanced"
+		} else if win["reloadParity"] == "different" {
+			parity = "different"
 		}
 	}
-	return map[string]any{"status": overall, "reloadWindows": windows,
-		"note": "counts prove only a covered, observed reload transition; they do not prove allocation identity, return values or global leak freedom"}
+	result := map[string]any{"status": overall, "reloadWindows": windows,
+		"note": "reload parity compares observed creations in the new context with destructions in the old context; these are not matched allocation lifetimes or evidence of global leak freedom"}
+	if overall == "reload-parity" {
+		result["reloadParity"] = parity
+	}
+	return result
 }
 
 type gdbReloadCycle struct{ first, load, end int }
 
 func gdbBalanceWindow(events []gdbAnalysisEvent, reload gdbAnalysisEvent, hint string, complete bool, armed map[string]bool, issues map[string]bool, contextual map[int64]string) map[string]any {
-	result := map[string]any{"reloadSeq": reload.Seq, "pluginId": hint, "status": "indeterminate", "balanced": nil}
+	result := map[string]any{"reloadSeq": reload.Seq, "pluginId": hint, "status": "indeterminate"}
 	fail := func(reason string) map[string]any { result["reasons"] = []string{reason}; return result }
 	tid := reload.threadKey()
 	if tid == "" {
@@ -676,7 +689,8 @@ func gdbBalanceWindow(events []gdbAnalysisEvent, reload gdbAnalysisEvent, hint s
 	}
 	result["correlationKey"] = map[string]string{"pluginId": id, "oldContextPtr": oldCtx, "newContextPtr": newCtx}
 	balance := map[string]gdbBalanceCount{}
-	overall := "balanced"
+	overall := "reload-parity"
+	parity := "equal"
 	count := func(b *gdbBalanceCount, create bool) {
 		if create {
 			b.Created++
@@ -747,10 +761,12 @@ func gdbBalanceWindow(events []gdbAnalysisEvent, reload gdbAnalysisEvent, hint s
 				}
 				inferred := k.name == "service" && ctx == "" && sameThread && phase &&
 					(create && e.withStack("es_service_create") || !create && e.withStack("es_service_destroy"))
+				// Even stack-inferred counts do not prove the context. An
+				// unattributed operation can belong to the target on any thread.
+				if ctx == "" {
+					unattributed = true
+				}
 				if ctx != wanted && !inferred {
-					if sameThread && phase && ctx == "" {
-						unattributed = true
-					}
 					continue
 				}
 				if !phase {
@@ -788,23 +804,27 @@ func gdbBalanceWindow(events []gdbAnalysisEvent, reload gdbAnalysisEvent, hint s
 		}
 		b.Delta = b.Created - b.Destroyed
 		switch {
+		case k.name == "es-plugin" || k.name == "plugin":
+			// These markers define the cycle rather than measure resource
+			// lifetimes. Their counts cannot establish resource parity.
+			b.Status = "structural"
 		case len(b.Issues) > 0:
 			b.Status = "indeterminate"
 			overall = "indeterminate"
-		case b.Delta != 0:
-			b.Status = "imbalanced"
-			if overall == "balanced" {
-				overall = "imbalanced"
-			}
 		default:
-			b.Status = "balanced"
+			b.Status = "reload-parity"
+			b.Parity = "equal"
+			if b.Delta != 0 {
+				b.Parity = "different"
+				parity = "different"
+			}
 		}
 		balance[k.name] = b
 	}
 	result["balance"] = balance
 	result["status"] = overall
-	if overall != "indeterminate" {
-		result["balanced"] = overall == "balanced"
+	if overall == "reload-parity" {
+		result["reloadParity"] = parity
 	}
 	return result
 }

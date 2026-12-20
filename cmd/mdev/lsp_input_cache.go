@@ -31,6 +31,7 @@ func lspMarkFile(path string, info os.FileInfo) lspFileMark {
 func (m lspFileMark) matches(path string, info os.FileInfo) bool {
 	// Coarse filesystems may report the same mtime for two writes in
 	// the same tick. Always recheck content for a mark read near that tick.
+	// A future mtime is also untrusted and rehashed until the clock catches up.
 	return m.path == path && m.info != nil &&
 		m.readAt.Sub(m.info.ModTime()) >= 2*time.Second &&
 		m.ctime.Equal(lspCTime(info)) &&

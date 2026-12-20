@@ -51,7 +51,7 @@ func newGDBAnalysisFixture(addExtra bool) *gdbAnalysisFixture {
 	f.add("enter", "es-plugin", "ecmascript_plugin_unload", map[string]any{"id": "fixture@dev"}, "plugin_unload", 1)
 	f.add("enter", "es-context", "es_context_begin", map[string]any{"ec": "0x10"}, "ecmascript_plugin_unload", 1)
 	f.add("enter", "es-resource", "es_resource_unlink", map[string]any{"er": "0x60"}, "ecmascript_plugin_unload", 1)
-	f.add("enter", "service", "service_destroy", nil, "es_service_destroy", 1)
+	f.add("enter", "service", "service_destroy", map[string]any{"ec": "0x10"}, "es_service_destroy", 1)
 	f.add("enter", "es-context", "es_context_end", map[string]any{"ec": "0x10"}, "ecmascript_plugin_unload", 1)
 	f.add("enter", "es-plugin", "ecmascript_plugin_load", map[string]any{"id": "fixture@dev"}, "plugin_load", 1)
 	f.add("enter", "es-context", "es_context_create", map[string]any{"id": "fixture@dev"}, "ecmascript_plugin_load", 1)
@@ -62,7 +62,7 @@ func newGDBAnalysisFixture(addExtra bool) *gdbAnalysisFixture {
 	if addExtra {
 		f.add("enter", "es-resource", "es_resource_link", map[string]any{"ec": "0x20", "er": "0x80"}, "", 1)
 	}
-	f.add("enter", "service", "service_create", nil, "es_service_create", 1)
+	f.add("enter", "service", "service_create", map[string]any{"ec": "0x20"}, "es_service_create", 1)
 	f.add("enter", "es-context", "es_context_end", map[string]any{"ec": "0x20"}, "ecmascript_plugin_load", 1)
 	f.add("enter", "init-helper", "fini_b", nil, "", 1)
 	f.add("enter", "init-helper", "fini_a", nil, "", 1)
@@ -123,28 +123,60 @@ func TestGDBAnalyzeOrderedLifecycleAndBalance(t *testing.T) {
 		}
 	}
 	b := r["resourceBalance"].(map[string]any)
-	if b["status"] != "balanced" {
+	if b["status"] != "reload-parity" || b["reloadParity"] != "equal" {
 		t.Fatalf("covered resource balance not proven: %#v", b)
 	}
 	win := b["reloadWindows"].([]any)[0].(map[string]any)
-	res := win["balance"].(map[string]any)["es-resource"].(map[string]any)
-	if res["created"] != float64(1) || res["destroyed"] != float64(1) {
+	counts := win["balance"].(map[string]any)
+	if _, ok := win["balanced"]; ok {
+		t.Fatalf("cross-context counts are not matched lifetimes: %#v", win)
+	}
+	for _, kind := range []string{"plugin", "es-plugin"} {
+		row := counts[kind].(map[string]any)
+		if row["status"] != "structural" || row["reloadParity"] != nil {
+			t.Fatalf("cycle markers are structural only: %#v", row)
+		}
+	}
+	res := counts["es-resource"].(map[string]any)
+	if res["created"] != float64(1) || res["destroyed"] != float64(1) || res["reloadParity"] != "equal" {
 		t.Fatalf("wrong context-correlated resource count: %#v", res)
 	}
 }
 
 func TestGDBAnalyzeNonVacuousBalance(t *testing.T) {
 	for _, tc := range []struct {
-		name, want string
-		change     func(*gdbAnalysisFixture)
+		name, want, issue string
+		change            func(*gdbAnalysisFixture)
 	}{
-		{"unequal", "imbalanced", func(f *gdbAnalysisFixture) {}},
-		{"unbound", "indeterminate", func(f *gdbAnalysisFixture) {
+		{"unequal", "reload-parity", "", func(f *gdbAnalysisFixture) {}},
+		{"unbound", "indeterminate", "create-probe-not-bound", func(f *gdbAnalysisFixture) {
 			f.rows[0]["armed"] = slices.DeleteFunc(slices.Clone(f.symbols), func(name string) bool { return name == "es_resource_link" })
 		}},
-		{"partial", "indeterminate", func(f *gdbAnalysisFixture) { f.rows = f.rows[:len(f.rows)-1] }},
-		{"rate-limited", "indeterminate", func(f *gdbAnalysisFixture) { f.rows[len(f.rows)-1]["suppressed"] = map[string]int{"es-resource": 2} }},
-		{"zero-events", "indeterminate", func(f *gdbAnalysisFixture) {
+		{"destroy-unbound", "indeterminate", "destroy-probe-not-bound", func(f *gdbAnalysisFixture) {
+			f.rows[0]["armed"] = slices.DeleteFunc(slices.Clone(f.symbols), func(name string) bool { return name == "es_resource_unlink" })
+		}},
+		{"structural-unbound", "reload-parity", "", func(f *gdbAnalysisFixture) {
+			f.rows[0]["armed"] = slices.DeleteFunc(slices.Clone(f.symbols), func(name string) bool { return name == "plugin_unload" })
+		}},
+		{"partial", "indeterminate", "collector-stream-incomplete", func(f *gdbAnalysisFixture) { f.rows = f.rows[:len(f.rows)-1] }},
+		{"rate-limited", "indeterminate", "collector-evidence-incomplete:es-resource", func(f *gdbAnalysisFixture) {
+			f.rows[3]["event"], f.rows[3]["category"] = "rate-limited", "es-resource"
+		}},
+		{"suppressed", "indeterminate", "collector-evidence-incomplete:es-resource", func(f *gdbAnalysisFixture) {
+			f.rows[len(f.rows)-1]["suppressed"] = map[string]int{"es-resource": 2}
+		}},
+		{"truncated", "indeterminate", "collector-evidence-incomplete:*", func(f *gdbAnalysisFixture) {
+			f.rows[3]["event"], f.rows[3]["category"] = "capture-truncated", "collector"
+		}},
+		{"unattributed-other-thread", "indeterminate", "unattributed-resource-operation", func(f *gdbAnalysisFixture) {
+			for _, row := range f.rows {
+				if args := row["arguments"].(map[string]any); args["er"] == "0x71" {
+					delete(args, "ec")
+					row["thread"] = map[string]any{"gdbId": 5, "osTid": 5, "name": "worker"}
+				}
+			}
+		}},
+		{"zero-events", "indeterminate", "", func(f *gdbAnalysisFixture) {
 			for _, r := range f.rows {
 				if r["category"] == "service" {
 					r["category"] = "unclassified"
@@ -164,11 +196,18 @@ func TestGDBAnalyzeNonVacuousBalance(t *testing.T) {
 			if b["status"] != tc.want {
 				t.Fatalf("expected %s, got %#v", tc.want, b)
 			}
-			if tc.name == "unequal" {
-				res := b["reloadWindows"].([]any)[0].(map[string]any)["balance"].(map[string]any)["es-resource"].(map[string]any)
-				if res["delta"] != float64(1) {
-					t.Fatalf("imbalance did not identify unexpected resource: %v", res)
-				}
+			res := b["reloadWindows"].([]any)[0].(map[string]any)["balance"].(map[string]any)["es-resource"].(map[string]any)
+			if tc.name == "unequal" && (res["delta"] != float64(1) || b["reloadParity"] != "different") {
+				t.Fatalf("different reload counts not reported as parity: %v", res)
+			}
+			if tc.name == "unattributed-other-thread" && (res["created"] != float64(1) || res["destroyed"] != float64(1)) {
+				t.Fatalf("context-less operation should not alter correlated counts: %v", res)
+			}
+			if tc.name == "truncated" && r["streamComplete"] != false {
+				t.Fatalf("truncated stream presented as complete: %#v", r["streamComplete"])
+			}
+			if tc.issue != "" && !slices.Contains(res["coverageIssues"].([]any), any(tc.issue)) {
+				t.Fatalf("expected coverage issue %s, got %v", tc.issue, res)
 			}
 		})
 	}
@@ -197,5 +236,20 @@ func TestGDBAnalyzeRejectsInvalidOrMixedRuns(t *testing.T) {
 	}
 	if _, _, err := readGDBAnalysisEvents(context.Background(), strings.NewReader("{bad}\n")); err == nil {
 		t.Fatal("malformed record accepted")
+	}
+}
+
+func TestGDBAnalyzePreservesInferiorSignalNumber(t *testing.T) {
+	f := newGDBAnalysisFixture(false)
+	exit := f.rows[len(f.rows)-2]
+	delete(exit, "exitCode")
+	exit["signal"], exit["signalNumber"] = "SIGABRT", 6
+	report, code, stderr := invokeGDBAnalysisFixture(t, f)
+	if code != 0 {
+		t.Fatal(stderr)
+	}
+	got := report["inferiorExits"].([]any)[0].(map[string]any)
+	if got["signal"] != "SIGABRT" || got["signalNumber"] != float64(6) || got["exitCode"] != nil {
+		t.Fatalf("inferior signal was collapsed into an exit code: %#v", got)
 	}
 }
