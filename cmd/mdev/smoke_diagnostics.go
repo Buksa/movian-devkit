@@ -82,8 +82,8 @@ func smokeCollectFailure(out io.Writer, t attachedTarget, target smokeDiagnostic
 			b.State = map[string]any{"log_error": err.Error()}
 		}
 	}
-	// Do not query a new or unattested target on collection. A pinned
-	// connection checks session identity again at each round trip.
+	// Do not query any existing session on failure, even with a witness.
+	// For a fresh owned session the pinned connection rechecks identity.
 	if owned && verified && t.URL != "" && t.hasWitness() {
 		if b.State == nil {
 			b.State = make(map[string]any)

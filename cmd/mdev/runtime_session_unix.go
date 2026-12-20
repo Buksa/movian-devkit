@@ -35,7 +35,10 @@ type runtimeCollectorFixtureOps struct {
 	ack        func(string, collectorIdentity, ...bool) error
 }
 
-const collectorDefaultReadyTimeout = 90 * time.Second
+const (
+	collectorDefaultReadyTimeout = 90 * time.Second
+	collectorUnackedGrace        = 10 * time.Second
+)
 
 type runtimeControl struct {
 	Address string `json:"address"`
@@ -492,7 +495,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			// Error returns and interrupted startup clean up the witnessed
 			// inferior (if known), and only this GDB exec.Cmd. Never signal
 			// a PID learned solely from an unverified control file.
-			delay := 10 * time.Second // allow unacknowledged pre-main bridge to reap its own inferior
+			delay := collectorUnackedGrace // allow unacknowledged pre-main bridge to reap its own inferior
 			if inferiorSignal != nil {
 				_ = signalInferior(syscall.SIGKILL)
 				closeInferior()

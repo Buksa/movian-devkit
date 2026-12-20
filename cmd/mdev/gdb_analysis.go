@@ -766,7 +766,12 @@ func gdbBalanceWindow(events []gdbAnalysisEvent, reload gdbAnalysisEvent, hint s
 				if ctx == "" {
 					unattributed = true
 				}
-				if ctx != wanted && !inferred {
+				if inferred {
+					// Stack resemblance is diagnostic only. Do not mix it
+					// with counts tied to the old or new plugin context.
+					b.Inferred++
+				}
+				if ctx != wanted {
 					continue
 				}
 				if !phase {
@@ -783,9 +788,6 @@ func gdbBalanceWindow(events []gdbAnalysisEvent, reload gdbAnalysisEvent, hint s
 						continue
 					}
 					seen[key] = true
-				}
-				if inferred {
-					b.Inferred++
 				}
 				count(&b, create)
 			}

@@ -244,7 +244,10 @@ func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer,
 		proc = ops.supervisor(self, arg)
 	}
 	proc.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return runtimeNamedHandshake(ctx, proc, out, errs, readyTimeout+10*time.Second, capture)
+	// Allow the collector to finish its unacknowledged startup cleanup
+	// and still leave time for a delayed startup diagnostic on the pipe.
+	const receiptMargin = 5 * time.Second
+	return runtimeNamedHandshake(ctx, proc, out, errs, readyTimeout+collectorUnackedGrace+receiptMargin, capture)
 }
 
 // Use a private fd (not stdout/stderr): Go does not terminate on EPIPE

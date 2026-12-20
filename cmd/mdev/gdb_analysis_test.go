@@ -253,3 +253,23 @@ func TestGDBAnalyzePreservesInferiorSignalNumber(t *testing.T) {
 		t.Fatalf("inferior signal was collapsed into an exit code: %#v", got)
 	}
 }
+
+func TestGDBServiceStackCountIsDiagnosticOnly(t *testing.T) {
+	f := newGDBAnalysisFixture(false)
+	for _, row := range f.rows {
+		if row["symbol"] == "service_create" {
+			delete(row["arguments"].(map[string]any), "ec")
+		}
+	}
+	r, code, errs := invokeGDBAnalysisFixture(t, f)
+	if code != 0 {
+		t.Fatal(errs)
+	}
+	b := r["resourceBalance"].(map[string]any)
+	s := b["reloadWindows"].([]any)[0].(map[string]any)["balance"].(map[string]any)["service"].(map[string]any)
+	if b["status"] != "indeterminate" || s["status"] != "indeterminate" ||
+		s["operationsCorrelatedByStack"] != float64(1) || s["created"] != float64(0) ||
+		!slices.Contains(s["coverageIssues"].([]any), any("unattributed-resource-operation")) {
+		t.Fatalf("stack guess affected the context counts or verdict: %v", b)
+	}
+}
