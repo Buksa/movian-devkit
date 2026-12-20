@@ -145,7 +145,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.14)
+## Native port preview (0.2.0-dev.15)
 
 The Go binary includes native runtime control, diagnostics, STPP, GLW
 preview, smoke scenarios, offline source checks, and a language server. It does
@@ -168,7 +168,7 @@ mdev lsp doctor --analyzer /checkout/movian/build.linux/movian-analyze
 ```
 
 The editor sends full buffers, not incremental range edits. GLW diagnostics
-include errors in the actual included file; transient analyzer failures retry without a buffer edit.
+include errors in the actual included file; transient analyzer failures retry without a buffer edit, with an eight-second backoff cap.
 Simple snapshots use system temp, and adjacent snapshots for relative
 references do not trigger `mdev watch`. JS diagnostics come from the C
 analyzer's Duktape compiler, not Movian Go's JS runtime. The doctor checks
@@ -185,10 +185,9 @@ supervises the owned instance; the embedded Python bridge runs only inside
 GDB. No ptrace sysctl is changed.
 
 ```sh
-mdev gdb capture --name lscapture --core /checkout/movian
-mdev session --name lscapture   # collector_dir contains events.jsonl
+mdev gdb capture --name lscapture --core /checkout/movian  # trace path on stderr
 mdev stop --name lscapture
-mdev gdb analyze --core /checkout/movian /path/to/collector_dir/events.jsonl
+mdev gdb analyze --core /checkout/movian /path/to/events.jsonl
 
 mdev gdb scenario s3 --name reload-test --core /checkout/movian
 mdev gdb scenario s4 --name quit-test --core /checkout/movian
@@ -197,13 +196,23 @@ mdev gdb scenario s4 --name quit-test --core /checkout/movian
 S3 reloads the test plugin and requests Quit; S4 checks natural shutdown. Use
 unused names. Offline analysis returns a JSON evidence report; exit zero
 means it parsed, not that resource balance was proven. Missing evidence is
-reported as indeterminate. For an owned failed smoke, see the private bundle
-path on stderr. `smoke run ... --gdb-collector` starts C under the collector
-when the name is unused; `--gdb FILE` selects an explicit debugger for an owned
-run. Launch-attached capture does not fall back to a second debugger.
-Existing sessions are not stopped by smoke. GDB capture and scenarios are
-not supported on macOS, Windows or FreeBSD; offline `analyze` works there.
-Manual diagnosis of crashes remains a separate GDB workflow.
+reported as indeterminate. Collector startup has a 90-second default
+readiness budget (`--ready-timeout` overrides it). A missing mandatory
+probe prevents the inferior from running unless explicitly overridden
+with `--allow-missing-probes` for exploration.
+
+Every failed `smoke run` writes a private bundle under `--out-dir` when
+specified, otherwise in system temp. It prints the path on stderr. Debugger
+capture is attempted only for a session started by that smoke invocation:
+`--gdb-collector` uses its existing launch-attached GDB and never attaches
+a second debugger; without the collector, reactive attach to an owned
+Linux session is bounded and best effort. `--gdb FILE` selects the debugger.
+Reusing a named session does not authorize stopping or signalling it.
+Configured endpoints get no post-failure HTTP diagnosis. A truly unrelated
+SIGSTOP held by the collector cannot be resumed via `kill -CONT`;
+the collector has a bounded abort and the owned supervisor can clean up.
+GDB capture and scenarios do not run on macOS, Windows or FreeBSD; offline
+`analyze` works there. Manual crash diagnosis remains external.
 
 ### Named background sessions (Unix)
 

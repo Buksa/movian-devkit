@@ -893,3 +893,77 @@ framing mutations also failed their respective cases.
   marks are checked on the 1.5-second poll plus worker time; a file outside
   the bounded dependency walk can wait for the capped eight-second retry,
   plus queue and analyzer time.
+
+## Changes (0.2.0-dev.15)
+
+Review/live-check fixes only. The supplied dev.14 report established
+pre-main capture, S3/S4, a 231-frame matched dump and resume, named
+smoke bundles on M7 and Movian Go, and honest reactive attach refusal
+with GDB 15.1. Those are **dev.14** results, not a live claim for this build.
+
+- Only the invocation owning a freshly started smoke session can request
+  debugger capture. Existing collectors are neither signalled nor stopped.
+  Failure bundles use the supplied `--out-dir` (otherwise system temp);
+  every failed `smoke run` retains the step transcript and diagnostic
+  outcome when the directory can be written. Configured and other
+  non-owned endpoints receive no diagnostic HTTP requests after failure.
+- The collector retains evidence for a sent stop while it is outstanding.
+  A delayed expired stop with the exact witnessed request and sender
+  releases without delivering SIGSTOP and without pretending to capture
+  fresh stacks. Unrelated stops remain held; the bridge bounds the hold
+  and does not rely on `kill -CONT`.
+- The collector uses the full readiness budget (default 90 seconds,
+  at most two minutes). The startup ACK is refused for missing mandatory
+  probes unless `--allow-missing-probes` was explicitly selected.
+  Public launch and session JSON consistently strip debugger, process
+  birth and collector state paths; explicit `gdb capture` prints only
+  its trace path to stderr. The private launch receipt remains exact.
+- Reload comparison measures **reload parity**, not leak-freedom. In-window
+  context-less operations on any thread are unattributed. Structural plugin
+  events do not decide resource parity. Reported missing/rate-limited/
+  suppressed evidence remains indeterminate, not a balance proof.
+
+- A truly unrelated held stop is aborted after 30 seconds or supervisor
+  death, and only the exact still-traced inferior can be killed. An expired
+  request with no verifiable sender (for example, after PID reuse) is not
+  treated as a match. No signal workaround bypasses ptrace policy.
+- JSONL is capped at 16 MiB, with at most 512 debugger starts and 512 exits
+  for threads. A truncation marker and reserved final evidence make
+  incompleteness explicit. A named session keeps its newest five recognized
+  collector runs; unverified and still-live directories are not pruned.
+  Confirmed inferior termination is recorded with signal name and number
+  in JSONL and the debugger exit sidecar, separately from GDB's own exit
+  status. A mere stopped signal does not prove termination.
+
+### Dev.15 regressions
+
+| Behavior | Test | Failure guarded against |
+| --- | --- | --- |
+| Existing collector, configured endpoint and bundle output | `TestSmokeExistingCollectorIsNotSignalled`, `TestSmokeConfiguredFailureDoesNotLaunchDebugger`, `TestSmokePreflightRetainsBundleUnderOutDir`, `TestSmokeCollectorBundleUnderOutDir` | Existing collector reaches the stop callback; configured target gets post-failure traffic; artifacts escape the requested output parent. |
+| Late stop, unrelated stop, held stop bounds, reactive tracer check | `TestGDBWedgeRetainsLateStopWitness`, `TestGDBWedgeBridgePreservesSignals`, `TestGDBWedgeReactiveObservations`, `TestGDBWedgeBridgeRejectsUnmatchedRequests` | Timed-out stop loses its witness or is dumped; a real unrelated stop is suppressed; debugger death/deadline leaves a held inferior indefinitely; an already traced process gets a reactive debugger. |
+| Actual supervisor entry and public receipt | `TestCollectorSupervisorIntegration` | Wrong or reused identity passes after pin or just before signal; refused pidfd accepts launch; debugger exit reports success while inferior lives; private fields leak or launch clamps the readiness budget. |
+| Ownership and mandatory probe ACK | `TestGDBCollectorRejectsMismatchedParentDespiteMatchingTracer`, `TestGDBCollectorRefusesAckWithoutMandatoryProbes`, `TestGDBCollectorBridgeKillsStoppedInferiorWithoutAck` | Same tracer but wrong parent passes; incomplete mandatory probe set runs without an explicit override. |
+| Signal, trace caps and retention | `TestGDBCollectorReportsConfirmedTerminationNotMereStop`, `TestGDBCollectorBoundsThreadEventsAndJSONL`, `TestGDBCollectorPrunesOnlyCompletedOwnedCaptures`, `TestGDBAnalyzePreservesInferiorSignalNumber` | SIGABRT loses its signal number or a handled stop is mislabeled fatal; thread logs grow without bound; pruning touches unrelated data or fails to expire old captures. |
+| Reload evidence and LSP edit retry | `TestGDBAnalyzeNonVacuousBalance`, `TestLSPSameTextSaveCancelsRetryDeadline`, `TestLinuxProcessParsersPreserveMissingTracerAndBirth` | Destroy-probe, rate-limit, suppression, unattributed and structural-only cases get a false parity result; an edit does not replace a backed-off deadline; unreadable tracer becomes untraced. |
+
+### Dev.15 verification and owner re-run
+
+- Go **1.23.12** on Linux amd64: `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, `go build ./cmd/mdev`. Release builds
+  use `CGO_ENABLED=0`, `-trimpath`, and `-ldflags='-s -w'`:
+  `linux/amd64 → mdev-linux-amd64`, `darwin/arm64 → mdev-darwin-arm64`,
+  `windows/amd64 → mdev-windows-amd64.exe`,
+  `freebsd/amd64 → mdev-freebsd-amd64`. Non-Linux binaries were not run.
+- On **Linux C/M7** with real GDB, rerun default-timeout pre-main capture,
+  S3 reload and S4 natural exit. On a disposable *new* named collector
+  launched by `smoke run --gdb-collector`, trigger the intentional smoke
+  failure and confirm real frames and release before owned cleanup.
+  Repeat with an existing collector and confirm no request is sent and its
+  process remains live. Verify SIGABRT in both JSONL and the exit sidecar
+  on a separate disposable owned fixture. Do not change any ptrace sysctl.
+- On **Movian Go**, rerun the intentional failure with a new normal named
+  session and `--out-dir`. Confirm preserved smoke exit code, bounded
+  transcript/log bundle, and honest reactive result even when attach is
+  refused. No C collector is used for Go.
+- No Movian was started here. The LSP retry-after-edit check is automated;
+  the longest scheduled retry remains eight seconds plus processing time.
