@@ -34,6 +34,23 @@ func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch
 	if err != nil {
 		return attachedTarget{}, nil, err
 	}
+	var goRuntime bool
+	if !live || (options.runtime != "" && options.target != "") {
+		// A C checkout can supply smoke definitions/assets for Go without
+		// becoming its cwd. Resolve the target even on reuse when an
+		// explicit label could conflict with it.
+		_, goRuntime, err = runtimeLaunchBinary(options.binary, options.config, options.target, options.core)
+		if err != nil {
+			return attachedTarget{}, nil, err
+		}
+		if options.runtime != "" {
+			explicitGo := options.runtime == "movian-go"
+			if options.target != "" && goRuntime != explicitGo {
+				return attachedTarget{}, nil, errors.New("--runtime conflicts with selected target runtime")
+			}
+			goRuntime = explicitGo
+		}
+	}
 	if live {
 		t, err := a.resolve(ctx)
 		if err == nil {
@@ -47,13 +64,10 @@ func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch
 		}
 		return t, nil, err
 	}
-	// Resolve the launcher using the same rules as run. A C checkout can
-	// supply smoke definitions/assets for Go without becoming its cwd.
-	_, goRuntime, err := runtimeLaunchBinary(options.binary, options.config, options.target, options.core)
-	if err != nil {
-		return attachedTarget{}, nil, err
-	}
 	args := []string{"run", "--name", a.session}
+	if options.runtime != "" {
+		args = append(args, "--runtime", options.runtime)
+	}
 	if options.display != "" {
 		args = append(args, "--display", options.display)
 	}

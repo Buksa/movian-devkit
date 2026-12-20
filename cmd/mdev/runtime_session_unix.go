@@ -458,6 +458,11 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		// Set GLFW's selector even for --binary, whose runtime is unknown.
 		process.Env = runtimeX11Environment(process.Environ(), *display)
 	}
+	// Linux C Movian's development hook is process-local. Do not
+	// change the host ptrace policy or the environment of attached targets.
+	if runtime.GOOS == "linux" && !standaloneGo {
+		process.Env = append(process.Environ(), "MOVIAN_MDEV_ALLOW_GDB=1")
+	}
 	process.Stdout, process.Stderr = logFile, logFile
 	// Separate group so terminal Ctrl-C reaches this supervisor once, which
 	// then directs shutdown to its own child process.

@@ -202,10 +202,10 @@ func smokeDefinitions(dirs []string) ([]smokeDef, error) {
 }
 
 type smokeLaunch struct {
-	core, binary, config, target string
-	display                      string
-	collector                    bool
-	debugger                     string
+	core, binary, config, target, runtime string
+	display                               string
+	collector                             bool
+	debugger                              string
 }
 
 type smokeRunner struct {
@@ -511,7 +511,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		return code, true
 	}
 	if len(args) < 2 || args[1] == "--help" || args[1] == "-h" {
-		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--core DIR] [--binary FILE | --launch-target NAME] [--display X11] [--allow-ui-actions] [--gdb-collector] [--gdb FILE] [--log-file FILE] [--out-dir DIR] [--json]")
+		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--core DIR] [--binary FILE | --launch-target NAME] [--runtime c|movian-go] [--display X11] [--allow-ui-actions] [--gdb-collector] [--gdb FILE] [--log-file FILE] [--out-dir DIR] [--json]")
 		if len(args) < 2 {
 			return 2, true
 		}
@@ -542,6 +542,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		fs.StringVar(&launch.binary, "binary", "", "absolute binary for named auto-start")
 		fs.StringVar(&launch.config, "launch-config", "", "registry for named auto-start")
 		fs.StringVar(&launch.target, "launch-target", "", "registry target for named auto-start")
+		fs.StringVar(&launch.runtime, "runtime", "", "c or movian-go for named auto-start with --binary or --launch-target")
 		fs.BoolVar(&launch.collector, "gdb-collector", false, "launch a new named C session under optional Linux GDB")
 		fs.StringVar(&launch.debugger, "gdb", "", "explicit GDB executable for a named owned run")
 		logPath = fs.String("log-file", "", "local runtime log")
@@ -601,7 +602,9 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		return fail(2, errors.New("unexpected arguments"))
 	}
 	dirs := []string{}
-	if core, _, e := resolveCore(*coreFlag); e == nil {
+	if cmd == "run" && *coreFlag == "none" {
+		launch.core = "none"
+	} else if core, _, e := resolveCore(*coreFlag); e == nil {
 		launch.core = core
 		dirs = append(dirs, filepath.Join(core, "support", "devtools", "smokes"))
 	} else if *coreFlag != "" {
@@ -639,6 +642,18 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	}
 	if name == "all" {
 		smokeOrderSuite(selected)
+	}
+	explicitRuntime := false
+	fs.Visit(func(v *flag.Flag) {
+		explicitRuntime = explicitRuntime || v.Name == "runtime"
+	})
+	if explicitRuntime {
+		if launch.runtime != "c" && launch.runtime != "movian-go" {
+			return fail(2, errors.New("--runtime must be c or movian-go"))
+		}
+		if launch.binary == "" && launch.target == "" {
+			return fail(2, errors.New("--runtime requires --binary or --launch-target"))
+		}
 	}
 	named := selection.session != ""
 	if !named && (launch.binary != "" || launch.target != "" || launch.config != "" || launch.display != "" || launch.collector || launch.debugger != "") {

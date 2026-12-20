@@ -1219,7 +1219,10 @@ configuration as ready for deletion.
   `Opening <URL>` line on Go's direct HTTP open path from the absence
   of other navigator traces. Missing fresh per-plugin evidence after
   `ReloadData` still fails; if no owned plugin list is available, the
-  action is not sent.
+  action is not sent. In the dev.20 live follow-up on Go
+  `8.4.6.270.g9cb02`, `ReloadData` refreshed the page but did not pick up
+  an edit to the loaded dev plugin's JS, even after reopening the route.
+  This observation applies to that build, not all Go builds.
 - Failed smoke runs add Go goroutine stacks to their private evidence
   bundle only for a fresh, witnessed Go session that invocation started.
   The request has a 1.2 s deadline; the 0600 file is capped at 1 MiB
@@ -1248,3 +1251,41 @@ configuration as ready for deletion.
   Go master are for the coordinator. In particular, source support for
   the flag and the endpoint does not establish end-to-end plugin,
   resource, or wedge behavior.
+
+## Changes (0.2.0-dev.21)
+
+- Restore the Python harness's launch-time GDB opt-in for owned C
+  Movian on Linux, including named runs and smoke/preview auto-start.
+  C `src/arch/linux/linux_misc.c:158-175` checks
+  `MOVIAN_MDEV_ALLOW_GDB=1` before permitting local debugger attachment
+  to that process. The Python harness sets it at
+  `support/devtools/mdevlib/harness.py:35,1161`. Go launches are not
+  given this opt-in by DevKit. Attached processes and host sysctls are
+  untouched; the existing ownership checks still govern GDB capture.
+- `smoke run` accepts `--runtime c|movian-go` with `--binary` or
+  `--launch-target`. New named sessions persist that runtime; Go's
+  navigation, reload and post-failure diagnostics can use the correct
+  branch. A configured target cannot be relabeled and conflicting
+  selectors exit 2. `--core none` disables core discovery; a C checkout
+  can still provide scenario assets for a Go launch.
+- Keep failing a JS reload without fresh per-plugin evidence. The
+  dev.20 follow-up records page refresh without JS reload on the tested
+  Go build only.
+
+### Dev.21 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| Linux owned C child gets the GDB opt-in; Go and external attach are unchanged | `TestOwnedRuntimeGDBEnvironment` | Removing the opt-in fails the named C and fresh C smoke tests. |
+| Explicit Go binary works with `--core none`, saves Go identity, verifies a route without C's log trace, and captures goroutine evidence | `TestSmokeExplicitRuntimeCLI` | Dropping the pass-through fails the Go route and loses Go diagnostics; restoring the old core resolver rejects `none`. |
+| Invalid, empty, missing-source and conflicting runtime selectors are rejected | `TestSmokeRuntimeSelectionGuards` | Dropping smoke's explicit-selector validation or launch conflict check fails the corresponding cases. |
+| Packaged version tracks the latest ledger heading | `TestVersionMatchesPortLedger` | Restoring the dev.20 version fails the version match. |
+
+### Dev.21 verification
+
+- Go 1.23.12: `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, and `go build ./cmd/mdev`. Release
+  builds: Linux amd64, Darwin arm64, Windows amd64 and FreeBSD amd64.
+- Headless fixtures only. No real Movian, debugger, or window was
+  started. Actual reactive GDB capture on a `ptrace_scope=1` host and
+  explicit-binary smoke on a real Movian Go build remain live checks.

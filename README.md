@@ -234,6 +234,11 @@ capture is attempted only for a session started by that smoke invocation:
 `--gdb-collector` uses its existing launch-attached GDB and never attaches
 a second debugger; without the collector, reactive attach to an owned
 Linux session is bounded and best effort. `--gdb FILE` selects the debugger.
+On Linux, DevKit sets `MOVIAN_MDEV_ALLOW_GDB=1` only in the environment
+of C Movian sessions it starts. C builds with this hook permit otherwise
+eligible local debuggers to attach to that process under Yama
+`ptrace_scope=1`; no sysctl is changed. A C instance started without the
+flag will still refuse this non-parent attach under that policy.
 Reusing a named session does not authorize stopping, signalling, or sending
 post-failure diagnostic HTTP to it. Configured endpoints likewise get no
 post-failure HTTP diagnosis.
@@ -330,6 +335,7 @@ for scenarios that drive the UI.
 ```sh
 mdev smoke list --core /path/to/movian
 mdev smoke run all --name smoke --core /path/to/movian --allow-ui-actions
+mdev smoke run my-case --name smoke-go --dir ./smokes --binary /path/to/movian-go --runtime movian-go --core none --allow-ui-actions
 ```
 
 On Unix, an unused `--name` starts a named session with the plugins the
@@ -340,8 +346,11 @@ stopped by smoke; if it lacks a required plugin, choose another
 directory; override with `--out-dir DIR`. For Movian Go auto-start,
 point `--launch-target NAME` at a Go binary in `mdev.json` (or a
 `--launch-config FILE`); `--core` still locates the C scenario assets,
-not the Go runtime's working directory. An explicit `--binary FILE`
-overrides auto-start discovery without selecting a runtime label.
+not the Go runtime's working directory. With no C assets, use `--core none`.
+An explicit `--binary FILE` overrides auto-start discovery and defaults
+to C; add `--runtime movian-go` for a Go executable. `--runtime c|movian-go`
+requires `--binary` or `--launch-target` and must agree with a configured
+launch target. The label applies to a new launch, never to a reused session.
 
 Run only trusted smoke definitions; their declared dev plugins run in
 Movian. Popup steps require a named session and an empty pre-open popup
