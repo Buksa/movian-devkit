@@ -9,7 +9,7 @@ import (
 )
 
 func runGDBCommand(ctx context.Context, args []string, out, errs io.Writer) int {
-	usage := "Usage: mdev gdb capture --name NAME --core DIR [--binary FILE] [--gdb FILE] [--gdb-categories LIST] [--allow-missing-probes] [-p DIR]; mdev gdb analyze EVENTS.jsonl; mdev gdb scenario s3|s4 [options]"
+	usage := "Usage: mdev gdb capture --name NAME --core DIR [--binary FILE] [--gdb FILE] [--display :N] [--gdb-categories LIST] [--allow-missing-probes] [-p DIR]; mdev gdb analyze EVENTS.jsonl; mdev gdb scenario s3|s4 [options]"
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(out, usage)
 		if len(args) == 0 {
