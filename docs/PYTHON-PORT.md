@@ -1114,3 +1114,34 @@ scope, or ptrace policy.
   no reload window; report that as not applicable, not zero unknowns.
   The supplied reports contain no raw event stream from which to compute
   these counts.
+
+## Changes (0.2.0-dev.18)
+
+- `mdev --version` now reports `0.2.0-dev.18`, so the SDK can match its
+  version pin. The dev.16 and dev.17 binaries both reported
+  `0.2.0-dev.15` despite their newer source rounds.
+- The README documents the SDK's versioned download path, asset naming,
+  and per-binary release checksums. The four binaries in the delivery ZIP
+  already use the required names: `mdev-linux-amd64`, `mdev-darwin-arm64`,
+  `mdev-windows-amd64.exe`, and `mdev-freebsd-amd64`. No release is published.
+- The supplied dev.17 live M7 report confirms display isolation for S3,
+  S4, and capture. The SIGABRT stop-to-exit interval was about 2.3 seconds
+  as the handler printed its backtrace and threads exited. GDB's reported
+  exit retained SIGABRT/6 and code 8; there is no collector fix in this
+  round. S3 parity remains indeterminate because the context transition
+  was not observed. A core probe is out of scope.
+
+### Dev.18 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| CLI version matches the latest port ledger round | `TestVersionMatchesPortLedger` | Restoring the dev.15 constant with the dev.18 heading in place fails both the constant and CLI output checks. |
+
+### Dev.18 verification
+
+- Go **1.23.12** on Linux: `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, and `go build ./cmd/mdev`. Release
+  builds target Linux amd64, Darwin arm64, Windows amd64, and FreeBSD
+  amd64. The packaged Linux binary's `--version` was checked directly.
+- No GDB, LSP, or Movian runtime behavior changed; no live re-run was
+  needed for the version fix.

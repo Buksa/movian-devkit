@@ -145,7 +145,21 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.15)
+### Cutting a GitHub release
+
+Build the binaries from the versioned commit and check that
+`mdev --version` prints `<version>` (without the leading `v`). For the
+`v<version>` release, upload the individual binaries as
+`mdev-<os>-<arch>` (`mdev-windows-<arch>.exe` on Windows). The SDK installer
+downloads the matching binary from `releases/download/v<version>/`;
+the ZIP is not a substitute for the individual assets.
+
+Publish a `SHA256SUMS` file beside the binaries, with one SHA-256 checksum
+line per binary asset using its exact uploaded filename. Generate this
+release manifest from the binaries being uploaded; the delivery ZIP's
+manifest also covers the bundle and accompanying files.
+
+## Native port preview
 
 The Go binary includes native runtime control, diagnostics, STPP, GLW
 preview, smoke scenarios, offline source checks, and a language server. It does
