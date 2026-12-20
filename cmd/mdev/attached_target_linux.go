@@ -15,26 +15,9 @@ import (
 
 const namedUsesSystemName = false
 
-// PID is only a lookup key. A birth timestamp from the owned exec.Cmd
-// distinguishes a recycled PID; it never grants authority to signal a process.
 func namedProcessStart(pid int) string {
-	if pid < 2 {
-		return ""
-	}
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return ""
-	}
-	// comm (field 2) may contain spaces or parentheses.
-	i := strings.LastIndexByte(string(data), ')')
-	if i < 0 {
-		return ""
-	}
-	fields := strings.Fields(string(data[i+1:]))
-	if len(fields) < 20 {
-		return ""
-	}
-	return fields[19] // starttime, field 22
+	_, start := linuxProcessStat(pid)
+	return start
 }
 
 func dialNamedRuntime(ctx context.Context, address string, state runtimeNamedState, check func() error) (net.Conn, error) {

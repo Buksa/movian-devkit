@@ -168,15 +168,8 @@ func gdbScenarioTracer(pid int) int {
 	if err != nil {
 		return -1
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if rest, ok := strings.CutPrefix(line, "TracerPid:"); ok {
-			n, err := strconv.Atoi(strings.TrimSpace(rest))
-			if err == nil {
-				return n
-			}
-		}
-	}
-	return -1
+	_, tracer := parseLinuxProcessStatus(raw)
+	return tracer
 }
 
 func gdbScenarioOriginalGone(pid int, birth string) bool {

@@ -18,7 +18,6 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -65,32 +64,17 @@ type gdbWedgeOps struct {
 }
 
 func gdbWedgeIdentity(pid int) (string, int) {
-	if pid <= 1 {
+	state, start := linuxProcessStat(pid)
+	if start == "" || state == "Z" || state == "X" {
 		return "", -1
 	}
-	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return "", -1
-	}
-	end := bytes.LastIndexByte(b, ')')
-	if end < 0 {
-		return "", -1
-	}
-	values := strings.Fields(string(b[end+1:]))
-	if len(values) <= 19 || values[0] == "Z" || values[0] == "X" {
-		return "", -1
-	}
-	start := values[19]
-	b, err = os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
 		return start, -1
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if n, ok := strings.CutPrefix(line, "TracerPid:"); ok {
-			if id, err := strconv.Atoi(strings.TrimSpace(n)); err == nil && namedProcessStart(pid) == start {
-				return start, id
-			}
-		}
+	_, tracer := parseLinuxProcessStatus(b)
+	if tracer >= 0 && namedProcessStart(pid) == start {
+		return start, tracer
 	}
 	return "", -1
 }
