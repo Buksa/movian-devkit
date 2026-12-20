@@ -300,16 +300,7 @@ func collectorVerifyProcWith(id collectorIdentity, readStart func(int) uint64, r
 	if err != nil {
 		return err
 	}
-	var tracer, parent int
-	for _, line := range strings.Split(string(status), "\n") {
-		key, value, _ := strings.Cut(line, ":")
-		switch key {
-		case "TracerPid":
-			tracer, _ = strconv.Atoi(strings.TrimSpace(value))
-		case "PPid":
-			parent, _ = strconv.Atoi(strings.TrimSpace(value))
-		}
-	}
+	parent, tracer := parseLinuxProcessStatus(status)
 	if tracer != id.GDBPID || parent != id.GDBPID || readStart(id.InferiorPID) != id.InferiorStart || readStart(id.GDBPID) != id.GDBStart {
 		return errors.New("inferior is not the same owned child traced by launch-attached GDB")
 	}
