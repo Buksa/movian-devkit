@@ -304,3 +304,69 @@ for sender in [10,99]:
 		t.Fatalf("bridge: %v: %s", err, b)
 	}
 }
+
+func TestGDBWedgeBridgeRejectsUnmatchedRequests(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("Python fixture unavailable")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bridge := filepath.Join(dir, "bridge.py")
+	if err = os.WriteFile(bridge, gdbWedgeBridge, 0600); err != nil {
+		t.Fatal(err)
+	}
+	code := `
+import json, os, sys, types, time
+g = types.ModuleType('gdb')
+class Hook:
+    def connect(self, cb): pass
+g.events=types.SimpleNamespace(stop=Hook(), cont=Hook())
+g.error=RuntimeError
+g.COMMAND_DATA=0
+class Command:
+    def __init__(self,*args):pass
+g.Command=Command
+sys.modules['gdb']=g
+state=os.path.dirname(sys.argv[1])
+os.environ.update(MDEV_GDB_STATE=state,MDEV_GDB_SESSION='exact-session')
+n={}
+exec(compile(open(sys.argv[1],'rb').read(),sys.argv[1],'exec'),n)
+gpid=os.getpid()
+pid,sender=gpid+1,gpid+2
+starts={pid:('inferior-birth',gpid),gpid:('gdb-birth',0),sender:('sender-birth',0)}
+n['_proc']=lambda p:starts[p]
+rid='a'*32
+path=os.path.join(state,'wedge-request.json')
+now=time.time_ns()
+req=dict(protocol='mdev-wedge-v1',session_id='exact-session',request_id=rid,gdb_pid=gpid,
+         gdb_start='gdb-birth',inferior_pid=pid,inferior_start='inferior-birth',
+         sender_pid=sender,sender_start='sender-birth',dump_name='wedge-'+rid+'.txt',
+         created_ns=now,expires_ns=now+1000000000)
+def write(req):
+    fd=os.open(path,os.O_WRONLY|os.O_TRUNC|os.O_CREAT,0o600)
+    with os.fdopen(fd,'w') as f:json.dump(req,f)
+write(req)
+assert n['_request'](pid,sender)==req
+for key,value in dict(protocol='wrong',session_id='wrong',gdb_pid=gpid+9,
+                      gdb_start='wrong',inferior_pid=pid+9,inferior_start='wrong',
+                      sender_pid=sender+9,sender_start='wrong',request_id='x'*32,
+                      dump_name='../escape',created_ns=now+2000000000,
+                      expires_ns=now-1000000000).items():
+    write(dict(req,**{key:value}))
+    assert n['_request'](pid,sender) is None,key
+write(req)
+assert n['_request'](pid,sender+9) is None
+starts[pid]=('inferior-birth',gpid+8)
+assert n['_request'](pid,sender) is None
+starts[pid]=('inferior-birth',gpid)
+n['_processed'].add(rid)
+assert n['_request'](pid,sender) is None
+`
+	cmd := exec.Command(python, "-c", code, bridge)
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("bridge protocol: %v: %s", err, b)
+	}
+}

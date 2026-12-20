@@ -338,15 +338,17 @@ func gdbWedgeAttached(ctx context.Context, stateDir string, t gdbWedgeTarget, op
 			if ctx.Err() != nil {
 				return nil, "timeout", "collector response arrived after deadline", 0, 0, false
 			}
-			if err = revalidate(); err != nil {
-				return fail(err)
-			}
 			if reply.Status != "success" && reply.Status != "error" && reply.Status != "no-frames" || reply.Frames < 0 || reply.Frames > 64*24 || reply.Threads < 0 || reply.Threads > 64 {
 				return fail(errors.New("malformed matched collector response"))
 			}
 			data, readErr := gdbWedgeRead(dump, gdbWedgeMaxDump)
 			frames := len(gdbWedgeFrame.FindAll(data, -1))
 			threads := len(gdbWedgeThread.FindAll(data, -1))
+			if identityErr := revalidate(); identityErr != nil {
+				// The matched response and confined dump remain useful evidence,
+				// but cannot certify a still-owned debugger after an exit.
+				return data, "error", identityErr.Error(), frames, threads, reply.Released
+			}
 			if reply.Status == "error" {
 				detail := reply.Detail
 				if readErr != nil {
