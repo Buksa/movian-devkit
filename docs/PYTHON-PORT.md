@@ -1052,3 +1052,65 @@ not verify exit signal telemetry or display isolation.
 - Run the package gates on the owner's machine for the no-survivor check.
   No real Movian/GDB run or sysctl change was used to establish the
   automated results here.
+
+## Changes (0.2.0-dev.17)
+
+The supplied dev.16 live report confirms display isolation for `run` and
+named smoke, and confirms SIGABRT/6 with `delivered-fatal-stop` and exit
+code 8 in the trace and both sidecars. S3 was not run: its CLI could not
+select the isolated display while retaining the owner's ambient WSLg
+environment. This round does not change the signal inference, collector
+scope, or ptrace policy.
+
+- `gdb capture` and `gdb scenario s3|s4` accept `--display :N` through the
+  owned launcher. The launcher selects local X11, removes ambient
+  `WAYLAND_DISPLAY`, and sets `GLFW_PLATFORM=x11` as for ordinary
+  launches. GDB collection itself is still C-only. The display is only
+  selected explicitly: config and automatic Xvfb are not selectors.
+  Without the flag the environment is unchanged.
+- Package tests isolate SDK configuration, Wayland socket/session
+  selectors, X11 authentication, and the runtime directory. They retain
+  the invoking Go toolchain's build and module cache locations and GOPATH
+  before changing HOME and XDG paths. This is test-only isolation.
+- The startup diagnostic fixture now arrives about four seconds after
+  the ten-second cleanup grace, leaving about one second of the existing
+  five-second margin. The production deadline is unchanged.
+
+### Dev.17 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| GDB launch display | `TestGDBOwnedDisplayEnvironment` (capture, S3 and S4; explicit and ambient) | Missing display forwarding, or ambient Wayland overridden without a selector. |
+| Crash inference and offline analysis | `TestGDBCollectorReplaysCTrapExit/non-trap,stale-exit,stop-only`, `TestGDBCollectorExitEvidenceGuards/wrong-crash-exit-code`, `TestGDBAnalyzePreservesDeliveredFatalStopEvidence` | Non-trap delivery, a stale exit, or a stop without an exit is misreported; the exit-code guard or analysis provenance is dropped. |
+| Full startup receipt margin | `TestNamedHandshakePreservesLateGDBDiagnostic` | Reducing the receipt margin from five seconds to one second drops the late startup error. |
+| Test environment isolation and cache | `TestMdevMainIsolatesDeveloperEnvironment`, `TestMdevMainPreservesGoBuildPaths` | Inherited SDK config, desktop variables or runtime directory survive, or the effective Go cache paths are lost. |
+
+### Dev.17 verification and owner re-run
+
+- Go **1.23.12** on Linux: `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, and `go build ./cmd/mdev`. Release
+  builds target Linux amd64, Darwin arm64, Windows amd64, and FreeBSD
+  amd64. No live Movian or GDB was started here.
+- Under WSLg, keep the usual display environment in the caller and pass
+  `--display :N` to `gdb capture`, `gdb scenario s3` and
+  `gdb scenario s4`, with fresh names and a previously started disposable
+  Xvfb. Check the actual window/render on Xvfb and confirm none appears on
+  the desktop. On S3 confirm the fresh plugin reload and clean quit, and
+  on S4 confirm natural exit. Check that each owned process and its lease
+  are gone.
+- For a separate disposable C capture, verify that the exiting event
+  belongs to the same `signal SIGABRT` step, not a later continue/exit
+  step. The JSONL exit event and both sidecars should retain SIGABRT/6,
+  `delivered-fatal-stop`, and exit code 8 on the pinned C handler.
+- Save raw `events.jsonl` from both scenarios. For each S3 reload window,
+  tally context-less **create / destroy** separately for `es-resource`
+  (`es_resource_link` / `es_resource_unlink`) and `service`
+  (`service_create`, `service_createp`, `service_create_managed` /
+  `service_destroy`). Use the selected plugin cycle through the new
+  `es_context_end`, not the full process lifetime. Report each unknown
+  count over total observed for that direction and kind. A known
+  resource pointer pair can attribute an unlink to its earlier link;
+  a stack-only service match does not supply a context. S4 normally has
+  no reload window; report that as not applicable, not zero unknowns.
+  The supplied reports contain no raw event stream from which to compute
+  these counts.
