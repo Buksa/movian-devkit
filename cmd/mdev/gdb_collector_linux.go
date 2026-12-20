@@ -175,7 +175,7 @@ func collectorReady(ctx context.Context, captureDir, sessionID string, gdbPID in
 			return collectorIdentity{}, ctx.Err()
 		}
 		if !errors.Is(err, os.ErrNotExist) {
-			return collectorIdentity{}, err
+			return id, err
 		}
 		start, _ := strconv.ParseUint(namedProcessStart(gdbPID), 10, 64)
 		if start != gdbStart {
