@@ -539,13 +539,50 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		fs.BoolVar(&launch.collector, "gdb-collector", false, "launch a new named C session under optional Linux GDB")
 		fs.StringVar(&launch.debugger, "gdb", "", "explicit GDB executable for a named owned run")
 		logPath = fs.String("log-file", "", "local runtime log")
-		outDir = fs.String("out-dir", "", "existing directory for PNGs")
+		outDir = fs.String("out-dir", "", "existing directory for PNGs and failure bundles")
 		allow = fs.Bool("allow-ui-actions", false, "allow UI changes on the explicitly configured test instance")
 	}
-	if err := fs.Parse(parse); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
+	parseErr := fs.Parse(parse)
+	var t attachedTarget
+	var cleanup func() error
+	var diagnosis smokeDiagnosticTarget
+	results := []smokeResult{}
+	if cmd == "run" {
+		artifactParent := *outDir // before a default screenshot directory is chosen
+		defer func() {
+			var bundle *smokeFailureBundle
+			outcome := "not owned by this smoke; left running"
+			hadFailure := code != 0
+			if hadFailure {
+				// Capture while the failed runtime is still owned, but never
+				// reattach in order to retrieve a stack after stopping it.
+				bundle = smokeCollectFailure(stderr, t, diagnosis, cleanup != nil, artifactParent, *logPath, results, failureReason, gdbWedgeCapture)
+			}
+			if cleanup != nil {
+				if err := cleanup(); err != nil {
+					outcome = err.Error()
+					fmt.Fprintln(stderr, "mdev smoke: could not stop the session this smoke started:", err)
+					if code == 0 {
+						code = 2
+					}
+				} else {
+					outcome = "owned cleanup completed"
+				}
+			}
+			if !hadFailure && code != 0 {
+				// Cleanup itself failed after a passing run; save the evidence
+				// but do not try a second capture after cleanup has begun.
+				bundle = smokeCollectFailure(stderr, t, smokeDiagnosticTarget{}, cleanup != nil, artifactParent, *logPath, results,
+					"normal smoke steps passed; owned cleanup failed", gdbWedgeCapture)
+			}
+			smokeFinishFailure(stderr, bundle, code, outcome, diagnosis)
+		}()
+	}
+	if parseErr != nil {
+		if errors.Is(parseErr, flag.ErrHelp) {
 			return 0, true
 		}
+		failureReason = parseErr.Error()
 		return 2, true
 	}
 	if cmd == "run" && name == "" && fs.NArg() == 1 {
@@ -603,7 +640,6 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 	if launch.binary != "" && launch.target != "" {
 		return fail(2, errors.New("--binary and --launch-target are mutually exclusive"))
 	}
-	var t attachedTarget
 	if !named {
 		t, e = selection.resolve(ctx)
 		if e != nil {
@@ -650,36 +686,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 			}
 		}
 	}
-	var cleanup func() error
-	var diagnosis smokeDiagnosticTarget
-	results := []smokeResult{}
-	defer func() {
-		var bundle *smokeFailureBundle
-		outcome := "not owned by this smoke; left running"
-		if code != 0 {
-			// Capture while the failed runtime is still owned, but never
-			// reattach in order to retrieve a stack after stopping it.
-			bundle = smokeCollectFailure(stderr, t, diagnosis, cleanup != nil, *logPath, results, failureReason, gdbWedgeCapture)
-		}
-		if cleanup != nil {
-			if err := cleanup(); err != nil {
-				outcome = err.Error()
-				fmt.Fprintln(stderr, "mdev smoke: could not stop the session this smoke started:", err)
-				if code == 0 {
-					code = 2
-				}
-			} else {
-				outcome = "owned cleanup completed"
-			}
-		}
-		if bundle == nil && code != 0 {
-			// Cleanup itself failed after a passing run; save the evidence
-			// but do not try a second capture after cleanup has begun.
-			bundle = smokeCollectFailure(stderr, t, smokeDiagnosticTarget{}, cleanup != nil, *logPath, results,
-				"normal smoke steps passed; owned cleanup failed", gdbWedgeCapture)
-		}
-		smokeFinishFailure(stderr, bundle, code, outcome, diagnosis)
-	}()
+
 	if named {
 		plugins, err := smokeRequiredPlugins(selected)
 		if err != nil {

@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"io"
 	"runtime"
+	"strings"
 )
 
 func runGDBCommand(ctx context.Context, args []string, out, errs io.Writer) int {
-	usage := "Usage: mdev gdb capture --name NAME --core DIR [--binary FILE] [--gdb FILE] [--gdb-categories LIST] [-p DIR]; mdev gdb analyze EVENTS.jsonl; mdev gdb scenario s3|s4 [options]"
+	usage := "Usage: mdev gdb capture --name NAME --core DIR [--binary FILE] [--gdb FILE] [--gdb-categories LIST] [--allow-missing-probes] [-p DIR]; mdev gdb analyze EVENTS.jsonl; mdev gdb scenario s3|s4 [options]"
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(out, usage)
 		if len(args) == 0 {
@@ -22,7 +23,14 @@ func runGDBCommand(ctx context.Context, args []string, out, errs io.Writer) int 
 			fmt.Fprintln(errs, "mdev gdb: collector launch requires Linux and Python-enabled GDB; offline analyze is portable")
 			return 2
 		}
-		return runRuntimeSession(ctx, append([]string{"run", "--gdb-collector"}, args[1:]...), out, errs)
+		for _, arg := range args[1:] {
+			flag, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+			if strings.HasPrefix(arg, "-") && flag == "gdb-collector" {
+				fmt.Fprintln(errs, "mdev gdb: capture always uses the GDB collector")
+				return 2
+			}
+		}
+		return runGDBCapture(ctx, args[1:], out, errs)
 	case "analyze":
 		return runGDBAnalyze(ctx, args[1:], out, errs)
 	case "scenario":

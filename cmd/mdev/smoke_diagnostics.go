@@ -32,16 +32,30 @@ type smokeFailureBundle struct {
 
 type smokeGDBCapture func(context.Context, string, string, gdbWedgeTarget) gdbWedgeResult
 
-func smokeCollectFailure(out io.Writer, t attachedTarget, target smokeDiagnosticTarget, owned bool, log string, steps []smokeResult, reason string, capture smokeGDBCapture) *smokeFailureBundle {
-	dir, err := os.MkdirTemp("", "mdev-smoke-failure-")
+func smokeCollectFailure(out io.Writer, t attachedTarget, target smokeDiagnosticTarget, owned bool, parent, log string, steps []smokeResult, reason string, capture smokeGDBCapture) *smokeFailureBundle {
+	// Resolve the caller's existing output directory once: the capture
+	// protocol then confines writes to the newly created private child.
+	if parent != "" {
+		path, err := filepath.Abs(parent)
+		if err == nil {
+			path, err = filepath.EvalSymlinks(path)
+		}
+		if err != nil {
+			fmt.Fprintln(out, "mdev smoke: invalid failure bundle output directory:", err)
+			return nil
+		}
+		parent = path
+	}
+	dir, err := os.MkdirTemp(parent, "mdev-smoke-failure-")
 	if err != nil {
 		fmt.Fprintln(out, "mdev smoke: could not create failure bundle:", err)
 		return nil
 	}
 	b := &smokeFailureBundle{Dir: dir, Steps: steps, Reason: reason, OwnedByRun: owned,
 		Capture: gdbWedgeResult{Status: "skipped", Detail: "not a witnessed local mdev session"}, Cleanup: "not owned by this smoke; left running"}
-	// The OS debugger is reached only through a private receipt or a
-	// witnessed existing collector. Configured endpoints never get a PID.
+	// Merely selecting an existing session does not authorize sending
+	// debugger signals to it, even if it already has a live collector.
+	verified := false
 	if target.verify != nil {
 		if err := target.verify(); err != nil {
 			b.Capture.Status, b.Capture.Detail = "identity-unavailable", err.Error()
@@ -50,8 +64,9 @@ func smokeCollectFailure(out io.Writer, t attachedTarget, target smokeDiagnostic
 			if log == "" {
 				log = target.logPath
 			}
-			if !owned && !target.gdb.Collector {
-				b.Capture.Detail = "existing session left running; no reactive debugger attached"
+			verified = true
+			if !owned {
+				b.Capture.Detail = "existing session left running; no debugger capture requested"
 			} else {
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				target.gdb.Verify = target.verify
@@ -69,7 +84,7 @@ func smokeCollectFailure(out io.Writer, t attachedTarget, target smokeDiagnostic
 	}
 	// Do not query a new or unattested target on collection. A pinned
 	// connection checks session identity again at each round trip.
-	if t.URL != "" && t.hasWitness() {
+	if owned && verified && t.URL != "" && t.hasWitness() {
 		if b.State == nil {
 			b.State = make(map[string]any)
 		}

@@ -30,7 +30,7 @@ func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int
 	core := f.String("core", "", "C Movian checkout")
 	binary := f.String("binary", "", "optional absolute Movian binary")
 	gdb := f.String("gdb", "", "optional absolute Python-enabled GDB")
-	timeout := f.Duration("timeout", 60*time.Second, "scenario deadline, including startup (up to 2m)")
+	timeout := f.Duration("timeout", 2*time.Minute, "scenario deadline, including startup (up to 2m)")
 	if err := f.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -57,7 +57,7 @@ func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	launch := []string{"run", "--name", *name, "--core", root, "--gdb-collector", "--gdb-categories", gdbScenarioCategories,
-		"--no-preview-helper", "--ready-timeout", min(35*time.Second, *timeout).String()}
+		"--no-preview-helper", "--ready-timeout", min(90*time.Second, *timeout).String()}
 	if *binary != "" {
 		launch = append(launch, "--binary", *binary)
 	}
