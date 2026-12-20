@@ -254,6 +254,7 @@ func buildTestMdev(t *testing.T) string {
 	if testing.Short() {
 		t.Skip("build and invoke application")
 	}
+	guardTestProcesses(t)
 	binary := filepath.Join(t.TempDir(), "mdev")
 	if runtime.GOOS == "windows" {
 		binary += ".exe"

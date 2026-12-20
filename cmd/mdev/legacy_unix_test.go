@@ -77,12 +77,12 @@ func TestLegacyTerminalInterrupt(t *testing.T) {
 			go func() { done <- cmd.Wait() }()
 			pgid := cmd.Process.Pid
 			waiting := true
-			defer func() {
+			t.Cleanup(func() {
 				if waiting {
 					_ = syscall.Kill(-pgid, syscall.SIGKILL)
 					<-done
 				}
-			}()
+			})
 
 			deadline := time.After(8 * time.Second)
 			poll := time.NewTicker(10 * time.Millisecond)

@@ -47,11 +47,11 @@ done
 exit 42
 `, 0700)
 	mdev := buildTestMdev(t)
-	defer func() {
+	t.Cleanup(func() {
 		for _, name := range []string{"ownedfail", "existing"} {
 			_, _ = execNamedFixture(t, mdev, "stop", "--name", name)
 		}
-	}()
+	})
 	out, err := execNamedFixture(t, mdev, "smoke", "run", "ownedfail", "--name", "ownedfail", "--core", core, "--gdb", gdb)
 	if err == nil {
 		t.Fatalf("failing smoke returned success: %s", out)

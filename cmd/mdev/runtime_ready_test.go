@@ -63,14 +63,15 @@ func TestNamedStartupWaitsForNavigation(t *testing.T) {
 		finished := make(chan struct{})
 		var runErr error
 		go func() { runErr = cmd.Wait(); close(finished) }()
-		defer func() {
+		t.Cleanup(func() {
 			select {
 			case <-finished:
 			default:
 				_, _ = execNamedFixture(t, mdev, "stop", "--name", "dev")
+				_ = cmd.Process.Kill()
 				<-finished
 			}
-		}()
+		})
 		waitPoll := func(path string) {
 			t.Helper()
 			deadline := time.After(5 * time.Second)

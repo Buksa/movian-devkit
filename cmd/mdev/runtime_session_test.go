@@ -112,12 +112,12 @@ while :; do :; done
 				t.Fatal(err)
 			}
 			waited := false
-			defer func() {
+			t.Cleanup(func() {
 				if !waited {
 					_ = cmd.Process.Signal(os.Interrupt)
-					_ = cmd.Wait()
+					_ = cmd.Wait() // the command context also bounds a failed interrupt
 				}
-			}()
+			})
 			var reported struct{ Profile, Log, Socket string }
 			if err := json.NewDecoder(stdout).Decode(&reported); err != nil {
 				t.Fatal(err)

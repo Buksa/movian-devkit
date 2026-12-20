@@ -3,8 +3,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -66,11 +68,11 @@ func TestSmokeNamedAutoStart(t *testing.T) {
 		}
 		return s
 	}
-	defer func() {
+	t.Cleanup(func() {
 		for _, name := range []string{"owned", "failing", "live", "replacement"} {
 			_, _ = execNamedFixture(t, mdev, "stop", "--name", name)
 		}
-	}()
+	})
 	good("smoke", "run", "pass", "--name", "owned", "--core", core)
 	s := state("owned")
 	if live, err := smokeNamedLive("owned"); err != nil || live {
@@ -103,11 +105,19 @@ func TestSmokeNamedAutoStart(t *testing.T) {
 		t.Fatalf("smoke replaced or stopped preexisting session: %v %v", live, err)
 	}
 
-	done := make(chan error, 1)
-	go func() {
-		_, err := execNamedFixture(t, mdev, "smoke", "run", "hold", "--name", "replacement", "--core", core, "--allow-ui-actions")
-		done <- err
-	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	cmd := exec.CommandContext(ctx, mdev, "smoke", "run", "hold", "--name", "replacement", "--core", core, "--allow-ui-actions")
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	var result error
+	done := make(chan struct{})
+	go func() { result = cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	deadline := time.Now().Add(6 * time.Second)
 	for {
 		dir, err := runtimeNamedDir("replacement", false)
@@ -128,7 +138,8 @@ func TestSmokeNamedAutoStart(t *testing.T) {
 	good("stop", "--name", "replacement")
 	good("run", "--name", "replacement", "--binary", worker)
 	witness = state("replacement").Witness
-	if err := <-done; err == nil {
+	<-done
+	if result == nil {
 		t.Fatal("smoke did not notice that its instance was replaced")
 	}
 	if live, err := smokeNamedLive("replacement"); err != nil || !live || state("replacement").Witness != witness {

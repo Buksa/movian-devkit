@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -97,14 +96,10 @@ func TestSmokePreflightRetainsBundleUnderOutDir(t *testing.T) {
 }
 
 func TestGDBCaptureCannotDisableCollector(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("capture launches only on Linux")
-	}
 	for _, flag := range []string{"--gdb-collector=false", "-gdb-collector=false"} {
-		var out, errs bytes.Buffer
-		code := runGDBCommand(context.Background(), []string{"capture", flag}, &out, &errs)
-		if code != 2 || !strings.Contains(errs.String(), "capture always uses the GDB collector") {
-			t.Fatalf("capture accepted an option that disables collection: %d %s", code, errs.String())
+		err := checkGDBCaptureFlags([]string{flag})
+		if err == nil || !strings.Contains(err.Error(), "capture always uses the GDB collector") {
+			t.Fatalf("capture accepted an option that disables collection: %v", err)
 		}
 	}
 }

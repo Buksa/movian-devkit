@@ -67,7 +67,7 @@ func TestNamedSessionOwnedHTTPPortTCP6AndSeveralListeners(t *testing.T) {
 	if err := foreign.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { cancel(); _ = foreign.Wait() }()
+	t.Cleanup(func() { cancel(); _ = foreign.Wait() })
 	foreignPort := waitForNamedPortFile(t, release+".port")
 	if !runtimeTryPort(ctx, foreignPort) {
 		t.Fatal("foreign test fixture should look like Movian over HTTP")

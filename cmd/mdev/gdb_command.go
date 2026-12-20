@@ -23,12 +23,9 @@ func runGDBCommand(ctx context.Context, args []string, out, errs io.Writer) int 
 			fmt.Fprintln(errs, "mdev gdb: collector launch requires Linux and Python-enabled GDB; offline analyze is portable")
 			return 2
 		}
-		for _, arg := range args[1:] {
-			flag, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-			if strings.HasPrefix(arg, "-") && flag == "gdb-collector" {
-				fmt.Fprintln(errs, "mdev gdb: capture always uses the GDB collector")
-				return 2
-			}
+		if err := checkGDBCaptureFlags(args[1:]); err != nil {
+			fmt.Fprintln(errs, "mdev gdb:", err)
+			return 2
 		}
 		return runGDBCapture(ctx, args[1:], out, errs)
 	case "analyze":
@@ -39,4 +36,15 @@ func runGDBCommand(ctx context.Context, args []string, out, errs io.Writer) int 
 		fmt.Fprintln(errs, usage)
 		return 2
 	}
+}
+
+// Validate capture-specific options before any target discovery or launch.
+func checkGDBCaptureFlags(args []string) error {
+	for _, arg := range args {
+		flag, _, _ := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		if strings.HasPrefix(arg, "-") && flag == "gdb-collector" {
+			return fmt.Errorf("capture always uses the GDB collector")
+		}
+	}
+	return nil
 }

@@ -83,18 +83,19 @@ func execNamedFixture(t *testing.T, mdev string, args ...string) ([]byte, error)
 func TestNamedCallerDiesBeforeReceipt(t *testing.T) {
 	mdev := buildTestMdev(t)
 	fixture, dir := lifecycleFixture(t)
+	t.Cleanup(func() { _, _ = execNamedFixture(t, mdev, "stop", "--name", "stranded") })
 	proc := exec.Command(mdev, "run", "--name", "stranded", "--binary", fixture, "--ready-timeout", "2s")
 	var output bytes.Buffer
 	proc.Stdout, proc.Stderr = &output, &output
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if proc.ProcessState == nil {
 			_ = proc.Process.Kill()
 			_ = proc.Wait()
 		}
-	}()
+	})
 	waitNamedFile(t, filepath.Join(dir, "started"))
 	if err := proc.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -131,12 +132,12 @@ func TestNamedSupervisorDeathKeepsOwnedChildLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Close()
-	defer func() {
+	t.Cleanup(func() {
 		if proc.ProcessState == nil {
 			_ = proc.Process.Kill()
 			_ = proc.Wait()
 		}
-	}()
+	})
 	_ = r.SetReadDeadline(time.Now().Add(5 * time.Second))
 	line, err := bufio.NewReader(r).ReadBytes('\n')
 	var state runtimeNamedState
@@ -195,14 +196,17 @@ func TestNamedSupervisorDeathKeepsOwnedChildLease(t *testing.T) {
 func TestNamedStopDuringStartup(t *testing.T) {
 	mdev := buildTestMdev(t)
 	fixture, dir := lifecycleFixture(t)
+	t.Cleanup(func() { _, _ = execNamedFixture(t, mdev, "stop", "--name", "slow-start") })
 	proc := exec.Command(mdev, "run", "--name", "slow-start", "--binary", fixture)
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		_ = proc.Process.Kill()
-		_ = proc.Wait()
-	}()
+	t.Cleanup(func() {
+		if proc.ProcessState == nil {
+			_ = proc.Process.Kill()
+			_ = proc.Wait()
+		}
+	})
 	waitNamedFile(t, filepath.Join(dir, "started"))
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

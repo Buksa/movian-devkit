@@ -199,6 +199,7 @@ func makeCollectorSupervisorFixture(t *testing.T, mode string) (context.Context,
 		t.Skip("Python unavailable for fake GDB process")
 	}
 	root, core := t.TempDir(), makeCore(t, "c")
+	guardTestProcesses(t)
 	collectorTestPlan(t, core)
 	for _, dir := range []string{"res", "glwskins"} {
 		if err := os.MkdirAll(filepath.Join(core, dir), 0700); err != nil {
@@ -266,7 +267,11 @@ func TestCollectorSupervisorIntegration(t *testing.T) {
 			}
 			rc := runRuntimeSessionWithReceipt(ctx, args, &out, &errs, &receipt)
 			if receipt.Started {
-				t.Cleanup(func() { _ = runtimeStopControl(context.Background(), receipt.Control) })
+				t.Cleanup(func() {
+					stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					_ = runtimeStopControl(stopCtx, receipt.Control)
+				})
 			}
 			d, e := time.ParseDuration(string(collectorSupervisorFixtureFile(t, "budget")))
 			if e != nil || mode == "correct" && (d < 24*time.Second || d > 25*time.Second) || mode != "correct" && (d < 89*time.Second || d > 90*time.Second) {

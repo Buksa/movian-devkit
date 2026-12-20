@@ -88,7 +88,7 @@ func TestDev10NamedPreview(t *testing.T) {
 				}
 			}
 			t.Setenv("MDEV_TEST_PREVIEW_GO", strconv.FormatBool(test.name == "go"))
-			defer func() { _, _ = execNamedFixture(t, mdev, "stop", "--name", test.name) }()
+			t.Cleanup(func() { _, _ = execNamedFixture(t, mdev, "stop", "--name", test.name) })
 			args := append([]string{"run", "--name", test.name, "-p", plugin, "-p", plugin2}, test.args...)
 			receipt := run(args...)
 			var state runtimeNamedState

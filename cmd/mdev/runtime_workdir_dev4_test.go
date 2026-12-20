@@ -68,11 +68,11 @@ func TestRuntimeCoreOverrideAndFallbackWarning(t *testing.T) {
 			var stderr bytes.Buffer
 			cmd.Stderr = &stderr
 			if tc.named {
-				defer func() {
+				t.Cleanup(func() {
 					stopCtx, stopCancel := context.WithTimeout(context.Background(), 12*time.Second)
 					defer stopCancel()
 					_ = exec.CommandContext(stopCtx, cli, "stop", "--name", "fallback").Run()
-				}()
+				})
 			}
 			out, err := cmd.Output()
 			if err != nil {

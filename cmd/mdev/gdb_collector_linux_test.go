@@ -101,7 +101,7 @@ func TestGDBCollectorReadinessRejectsForeignTracerAndReusedPID(t *testing.T) {
 	if err := owned.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = owned.Process.Kill(); _ = owned.Wait() }()
+	t.Cleanup(func() { _ = owned.Process.Kill(); _ = owned.Wait() })
 	id := collectorIdentity{
 		Protocol: collectorProtocol, SessionID: "matching-name",
 		GDBPID: os.Getpid(), InferiorPID: owned.Process.Pid,
