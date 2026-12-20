@@ -20,7 +20,7 @@ automation off the old tool just because the Go command has the same name.
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
 | Smoke | Named auto-start/reuse, parked-popup teardown, verified JS/GLW reload and all eight Python definitions | Live M7 pass/fail comparison, Go-specific trace/evidence differences, exact Python reports and GDB wedge collection. |
 | X11 helpers | `x11 key/move/drag/wheel` with xdotool on a chosen local X11 display | Optional xdotool backend (not bundled); not a generic Wayland/Win/macOS input backend. |
-| Language server / JavaScript | `lsp --stdio`, `lsp doctor`, offline `check js` | Native movian-analyze remains external; parity still requires async edits, included-file diagnostics, source fingerprints, and broader completion/indexing checks. |
+| Language server / JavaScript | Native full-sync `lsp --stdio` with asynchronous analysis, dependency invalidation, included-file diagnostics and editor features; framed `lsp doctor`; offline `check js` | C analyzer/generated metadata remain external. Doctor output and checks are not Python-identical; no generator freshness, TypeScript or runtime engine equivalence check. |
 | Metadata | `metadata verify --artifacts DIR` | This checks finished artifacts only. No source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration yet. |
 | Embedded GDB helpers | Not ported | GDB's embedded Python scripts/debugger orchestration are a separate remaining family used by collector-enabled legacy runs. |
 
@@ -593,3 +593,101 @@ M7 still needs a live run of all eight definitions against the same
 core/build used by the Python harness. Pay particular attention to the
 parked route running again after Cancel, JS reload logs for the loaded
 viewpreview plugin, and the before/after node count in `preview-demo`.
+
+## Changes (0.2.0-dev.12)
+
+Native LSP only; no changes to the named session, attach, preview, run,
+check, X11 or smoke contracts. The Python LSP/doctor and Python-only LSP
+scenario scripts remain frozen reference tools, not Go dependencies.
+
+- Direct editor launch uses the same core resolution as `mdev core`: explicit
+  `--core`, then `MOVIAN_CORE`, then SDK configuration. Relative overrides
+  for the analyzer and metadata resolve from the caller's directory. The
+  analyzer runs in C core cwd with the editor workspace as `--root`, core
+  `glwskins/flat` as `--skin`, and two seconds per invocation. Source-adjacent
+  snapshots preserve relative GLW includes. If that directory cannot be
+  written, a temporary snapshot uses confined, existing absolute paths for
+  relative include/import targets, or reports why it cannot preserve the
+  include. Snapshots are removed on success, failure and cancellation.
+- JSON-RPC still advertises full sync with open/close and save text; ranged
+  changes are rejected. Work is debounced (100 ms) with at most two analyzer
+  workers and one in-flight generation per document. Edits, close/reopen and
+  shutdown supersede old work. Framing and publication are serialized; stdout
+  is protocol only.
+- GLW runs C `--check` plus tolerant `--tokens`; JS runs Duktape `--js`.
+  The C exit-1 diagnostic object without `ok` is a rejection, not a broken
+  executable. Diagnostics use the actual included URI and UTF-16 line
+  length, with separate owners when more than one buffer includes it.
+  Included diagnostics do not borrow the including buffer's version.
+  Operational errors are labelled `movian-lsp`, not syntax errors.
+- Unchanged buffer/config/content fingerprints reuse results. Polling
+  (about 1.5 s for an idle buffer) detects analyzer and metadata replacements
+  and transitively changed literal GLW include/imports, including missing
+  files that appear later. Reads are bounded by depth, file count and
+  bytes; over-budget include graphs are periodically reanalyzed instead of
+  treating an incomplete fingerprint as a cache hit. Included source
+  reflects saved disk content, not unsaved edits in a different buffer.
+  Last successful local tokens retain their corresponding text if lexing
+  fails. Workspace filenames are confined and deterministically bounded
+  (20,000 entries / 2,000 on-disk matches); open macros are additive.
+- The editor supports metadata hover and source locations, literal
+  include/import and local macro definition, JavaScript `require` targets
+  (including already-suffixed relative `.js`), token-backed GLW outline,
+  contexts for completion and nested/multiline call signature help.
+  One intentional resolution difference: `skin://` uses the selected real
+  analyzer skin (core flat), with no editor-only workspace skin override.
+- Native doctor checks the analyzer, linked-object depfiles and source
+  freshness, the binary's embedded Makefile selection, and metadata
+  availability. Its framed probes exercise full sync and shutdown,
+  metadata-exact widget labels, valid/invalid GLW and JS, JS save clearing
+  and module definition. Exact Python doctor text is not an API; generator
+  freshness, `.d.ts` and runtime-oracle checks are **not checked**.
+
+### Dev.12 regressions
+
+| Behavior | Test | Failure guarded against |
+| --- | --- | --- |
+| Full sync, lifecycle and framing | `TestLSPFullSyncAndLifecycle`, `TestNativeLSPStdio` | A ranged or old-version edit overwrites the buffer, premature requests are accepted, or oversized, duplicated and truncated headers pass. |
+| Debounced analysis, async protocol, generations, close/reopen and shutdown | `TestLSPDebounceGenerationAndFraming` | A slow first check blocks requests, superseded work starts, an old instance's diagnostics arrive after a newer edit/reopen, response frames interleave, or cancellation leaves snapshots. |
+| Shared included URI, UTF-16 range and ownership | `TestLSPDependencyCacheAndSharedDiagnostics`, `TestLSPMovesIncludeClaim` | An error is reported against the including buffer, inherits its version, clears the remaining owner, or sticks to an old included target after edit/close. |
+| Cache hits and dependency invalidation | `TestLSPDependencyCacheAndSharedDiagnostics`, `TestLSPRealAnalyzer` | An unchanged fingerprint reruns the analyzer; a saved include edit or analyzer/metadata replacement does not invalidate a parent that was not edited. |
+| C argv, missing/slow analyzer, read-only source root | `TestNativeLSPAnalyzerInvocation`, `TestLSPDebounceGenerationAndFraming`, `TestLSPAnalyzerFailuresAndReadOnlyFallback` | Wrong working directory/root/skin/mode, missing/timed-out analyzer passes or claims a syntax error, or a safe relative include loses its base in fallback. |
+| Tolerant tokenizer and source provenance | `TestLSPKeepsLastGoodTokens`, `TestNativeLSPSymbolTokenProvenance` | Last-good symbols vanish or use ranges from the wrong buffer; foreign included symbols leak into a document's outline. |
+| Editor contexts, symbols, navigation and UTF-16 | `TestNativeLSPEditorContract` | Missed unopened filename, wrong outline/hover, completions in comments/strings/unknown contexts, future macros, bad include edit, wrong signature argument or missing/unsafe JS definition. |
+| SDK-only direct command and precedence | `TestLSPDirectSDKCoreResolution` | A plugin checkout cannot start the native server without the shim, or SDK/environment takes precedence over an explicit core. |
+| Doctor validates binary, deps, selection and native editor probes | `TestNativeLSPDoctorRejectsStaleBuildAndBrokenProbes`, `TestNativeLSPDoctorAcceptsCAnalyzerRejection`, `TestNativeLSPDoctorUsesTemporarySnapshot` | Missing/nonexecuting or stale binary, missing/empty depfile or source, mismatched selection, invalid accepted input, broken analyzer output, missing metadata, or leaked temporary fixture produce a false pass. |
+
+Red checks were run in throwaway worktrees. Removing debounce or cancellation,
+cache reuse, each of the three dependency inputs (include, analyzer and
+metadata), owner merging, stale URI clears, last-good token reuse, the
+read-only rewrite, timeout reporting, explicit core precedence or ranged
+edit refusal failed the corresponding tests above. Replaying the editor
+contract on dev.11 caught editor behavior gaps; allowing foreign tokens
+failed the provenance test. Bypassing source/depfile, freshness or selection
+validation made the doctor failure fixtures falsely pass.
+
+### Verification and live acceptance
+
+- Go **1.23.12** (Linux amd64): `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...` and `go build ./cmd/mdev`. Release
+  cross-builds use `CGO_ENABLED=0`, `-trimpath`, `-ldflags='-s -w'`:
+  `linux/amd64 → mdev-linux-amd64`, `darwin/arm64 → mdev-darwin-arm64`,
+  `windows/amd64 → mdev-windows-amd64.exe`,
+  `freebsd/amd64 → mdev-freebsd-amd64`. Non-Linux binaries were not executed.
+- The real C analyzer at the pinned core revision passed
+  `TestLSPRealAnalyzer` (include rejection, URI/range, token outline,
+  dependency-only clear and Duktape rejection/save) and the end-to-end
+  native doctor (64 build inputs, 12 linked objects). Run the optional test
+  with `MDEV_TEST_C_CORE` and `MDEV_TEST_C_ANALYZER` set to that checkout
+  and executable. Neither test launches Movian.
+- **Owner live check:** In a disposable plugin workspace, launch the editor
+  via the SDK shim and then with direct `mdev lsp --stdio` using SDK config
+  only. Open a view containing an include, trigger and clear an error by
+  saving the include without editing its parent, and verify symbols,
+  completion and relative JS jumps in the editor. Then on **M7** render
+  the repaired view (including a relative asset) and verify the plugin's
+  JS loads and runs. On **Movian Go** repeat the same render and JS
+  behavior on its GLW/goja runtime; record any differences from the
+  C analyzer instead of counting an offline pass as runtime approval.
+  Dev.12 did not launch either runtime, and the earlier dev.11 smoke
+  results are not new evidence for this build.

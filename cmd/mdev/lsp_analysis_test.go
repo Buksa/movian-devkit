@@ -261,7 +261,7 @@ func TestLSPDependencyCacheAndSharedDiagnostics(t *testing.T) {
 printf '%s\n' "$1" >> "$LSP_FIX_ROOT/calls"
 case "$1" in --tokens) printf '{"tokens":[]}'; exit;; esac
 if grep -q include "$6" && grep -q Broken "$LSP_FIX_ROOT/shared.view"; then
-  printf '{"file":"shared.view","line":2,"error":"shared failure"}' 
+  printf '{"file":"shared.view","line":2,"error":"shared failure"}'
   exit 1
 fi
 printf '{"ok":true}'

@@ -145,7 +145,7 @@ go test ./...
 go vet ./...
 ```
 
-## Native port preview (0.2.0-dev.11)
+## Native port preview (0.2.0-dev.12)
 
 The Go binary includes native runtime control, diagnostics, STPP, GLW
 preview, smoke scenarios, offline source checks, and a language server. It does
@@ -153,6 +153,25 @@ not invoke Python as a fallback. The explicit `legacy` bridge stays available
 for commands and flags that have not reached parity. This is a development
 preview, **not** a complete replacement for the old toolchain. See
 [the port ledger](docs/PYTHON-PORT.md) for commands and known differences.
+
+### Editor language server
+
+In your editor, start `mdev lsp --stdio` from the plugin workspace (the SDK
+shim uses `mdev kit lsp --stdio`). The core is resolved from `--core`, then
+`MOVIAN_CORE`, then the SDK config. With a built C analyzer and generated
+metadata, no Python or running Movian is needed:
+
+```sh
+mdev lsp doctor
+# If the C analyzer was built outside build.debug:
+mdev lsp doctor --analyzer /checkout/movian/build.linux/movian-analyze
+```
+
+The editor sends full buffers, not incremental range edits. GLW diagnostics
+include errors in the actual included file; JS diagnostics come from the C
+analyzer's Duktape compiler, not Movian Go's JS runtime. The doctor checks
+the analyzer build and the native editor protocol; it does not regenerate
+or verify the freshness of generated metadata or TypeScript declarations.
 
 ### Named background sessions (Unix)
 
