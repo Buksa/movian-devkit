@@ -59,6 +59,12 @@ func TestGDBOwnedDisplayEnvironment(t *testing.T) {
 					}
 					args = append(args, "--name", "display-test", "--core", core, "--binary", binary, "--gdb", debugger)
 					if explicit {
+						// This also exercises new-only inventory lookup through
+						// the run guard and the collector, and the S3 plugin lookup.
+						devtools := filepath.Join(core, "support", "devtools")
+						if err := os.Rename(filepath.Join(devtools, "gdb"), filepath.Join(devtools, "lifecycle")); err != nil {
+							t.Fatal(err)
+						}
 						args = append(args, "--display", ":194")
 					}
 					t.Cleanup(func() {

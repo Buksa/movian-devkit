@@ -15,7 +15,8 @@ import (
 )
 
 func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int {
-	const usage = "Usage: mdev gdb scenario s3|s4 --name NEW [--core DIR] [--binary FILE] [--gdb FILE] [--display :N] [--timeout DURATION]"
+	usage := "Usage: mdev gdb scenario s3|s4 --name NEW [--core DIR] [--binary FILE] [--gdb FILE] [--display :N] [--timeout DURATION]" +
+		"\nCore inventory: " + lifecycleLocations(lifecycleInventory) + "\nS3 plugin: " + lifecycleLocations(lifecycleTestPlugin)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(out, usage)
 		if len(args) == 0 {
@@ -26,6 +27,7 @@ func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int
 	scenario := args[0]
 	f := flag.NewFlagSet("gdb scenario", flag.ContinueOnError)
 	f.SetOutput(errs)
+	f.Usage = func() { fmt.Fprintln(errs, usage); f.PrintDefaults() }
 	name := f.String("name", "", "new owned named session")
 	core := f.String("core", "", "C Movian checkout")
 	binary := f.String("binary", "", "optional absolute Movian binary")
@@ -70,14 +72,9 @@ func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int
 	}
 	var plugin string
 	if scenario == "s3" {
-		plugin = filepath.Join(root, "support", "devtools", "gdb", "lifecycle_test_plugin")
-		plugin, err = filepath.EvalSymlinks(plugin)
+		plugin, err = resolveLifecycleArtifact(root, lifecycleTestPlugin)
 		if err != nil {
-			return bad(fmt.Errorf("missing lifecycle test fixture: %w", err))
-		}
-		rel, err := filepath.Rel(root, plugin)
-		if err != nil || !filepath.IsLocal(rel) || !regularCoreFile(plugin, "plugin.json") {
-			return bad(errors.New("lifecycle test fixture is not a plugin under the selected core"))
+			return bad(err)
 		}
 		launch = append(launch, "-p", plugin)
 	}

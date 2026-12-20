@@ -194,9 +194,12 @@ or verify the freshness of generated metadata or TypeScript declarations.
 Ordinary commands, the editor and offline trace analysis do not require GDB
 or Python. Launch-attached lifecycle capture uses an external
 **Python-enabled GDB**, Linux procfs/pidfds, and a symbolized **C Movian**
-binary with its checkout's `support/devtools/gdb/inventory.json`. Go
-supervises the owned instance; the embedded Python bridge runs only inside
-GDB. No ptrace sysctl is changed.
+binary. The `run --gdb-collector` guard, collector, and default
+`gdb analyze` lookup use the checkout's
+`support/devtools/lifecycle/inventory.json` first, then
+`support/devtools/gdb/inventory.json` for older cores. Go supervises the
+owned instance; the embedded Python bridge runs only inside GDB. No
+ptrace sysctl is changed.
 
 ```sh
 mdev gdb capture --name lscapture --core /checkout/movian --display :191  # trace path on stderr
@@ -207,8 +210,9 @@ mdev gdb scenario s3 --name reload-test --core /checkout/movian --display :191
 mdev gdb scenario s4 --name quit-test --core /checkout/movian --display :191
 ```
 
-S3 reloads the test plugin and requests Quit; S4 checks natural shutdown. Use
-unused names. In these examples, `:191` is an already-running local Xvfb.
+S3 reloads the test plugin and requests Quit; S4 checks natural shutdown.
+S3 loads `support/devtools/lifecycle/lifecycle_test_plugin/` first, then
+`support/devtools/gdb/lifecycle_test_plugin/` for older cores. Use unused names. In these examples, `:191` is an already-running local Xvfb.
 Both GDB launch commands accept the same `--display` selector as `run`.
 GDB lifecycle collection still requires C Movian. Offline analysis returns
 a JSON evidence report; exit zero
@@ -270,6 +274,13 @@ If it expires, the session stays running and `run` prints
 `ready_verified:false` plus a warning on stderr. Headless sessions or
 start URLs that redirect may time out; the receipt is a startup
 observation, not a live liveness check.
+
+For metadata oracle recapture, an owned launch with a verified C Movian
+checkout accepts the explicit `run --bypass-ecmascript-acl` flag. Use it
+only with trusted development plugins: it disables ECMAScript ACL checks
+for that process. Keep the introspector route as the last argument (the
+start URL), not a later `open`. Normal launches and preview do not enable
+this option; Movian Go and `--core none` reject it.
 
 For an already-running Xvfb, select its display explicitly, for example
 `mdev run --name dev --display :191 -p .`. Named smoke auto-start also

@@ -101,9 +101,13 @@ func collectorCommand(gdbPath, core, captureDir, sessionID string, runtimeArgv [
 	if err != nil {
 		return nil, err
 	}
-	plan, err := collectorLoadPlan(filepath.Join(core, "support", "devtools", "gdb", "inventory.json"), categories)
+	inventory, err := resolveLifecycleArtifact(core, lifecycleInventory)
 	if err != nil {
 		return nil, err
+	}
+	plan, err := collectorLoadPlan(inventory, categories)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", lifecycleLocations(lifecycleInventory), err)
 	}
 	if err := runtimePrivateDir(captureDir); err != nil {
 		return nil, err

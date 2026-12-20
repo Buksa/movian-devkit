@@ -136,11 +136,12 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	display := f.String("display", "", "explicit local X11 display for the owned child (e.g. :98)")
 	name := f.String("name", "", "named background session")
-	useCollector := f.Bool("gdb-collector", false, "launch the owned named C runtime under optional Linux GDB")
+	useCollector := f.Bool("gdb-collector", false, "launch the owned named C runtime under optional Linux GDB; inventory: "+lifecycleLocations(lifecycleInventory))
 	gdbPath := f.String("gdb", "", "explicit GDB executable for --gdb-collector")
 	gdbCategories := f.String("gdb-categories", "", "comma-separated lifecycle probe categories")
 	allowMissingProbes := f.Bool("allow-missing-probes", false, "allow a partial GDB probe inventory for exploration")
 	readyTimeout := f.Duration("ready-timeout", 20*time.Second, "named session readiness budget (default 90s with GDB; up to 2m)")
+	bypassACL := f.Bool("bypass-ecmascript-acl", false, "explicitly disable ECMAScript ACL checks for this owned C Movian launch only")
 	noPreviewHelper := f.Bool("no-preview-helper", false, "do not load the embedded viewpreview helper")
 	wipe := f.Bool("wipe", false, "discard the named session profile before starting")
 	parse := args[1:]
@@ -198,11 +199,36 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		fmt.Fprintln(errs, "mdev: --display must name a local X11 display (e.g. :98)")
 		return 2
 	}
+	const bypassCOnly = "--bypass-ecmascript-acl requires a C Movian target and a verified C checkout (not Movian Go or --core none)"
+	rejectBypass := func() int { fmt.Fprintln(errs, "mdev:", bypassCOnly); return 2 }
+	if *bypassACL {
+		if *core == "none" {
+			return rejectBypass()
+		}
+		if *selected != "" {
+			// An explicit --binary normally overrides registry discovery.
+			// For this opt-in flag, never ignore a selected Go target.
+			registry := *config
+			if registry == "" {
+				registry = "mdev.json"
+			}
+			t, err := loadTarget(registry, *selected)
+			if err != nil {
+				return fail(fmt.Errorf("select launch target: %w", err))
+			}
+			if t.Runtime == "movian-go" {
+				return rejectBypass()
+			}
+		}
+	}
 	resolved, standaloneGo, e := runtimeLaunchBinary(*binary, *config, *selected, *core)
 	if e != nil {
 		return fail(e)
 	}
 	*binary = resolved
+	if *bypassACL && standaloneGo {
+		return rejectBypass()
+	}
 	if *useCollector {
 		if runtime.GOOS != "linux" || *name == "" || standaloneGo || *core == "none" {
 			return fail(errors.New("--gdb-collector requires Linux and a named, owned C Movian session"))
@@ -226,6 +252,9 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	workdir, e := runtimeWorkDir(*binary, workdirCore, warnings)
 	if e != nil {
 		return fail(e)
+	}
+	if *bypassACL && workdir == "" {
+		return rejectBypass()
 	}
 	if *name != "" && !namedOwner {
 		if e := runtimeNamedDetach(ctx, args, out, errs, *readyTimeout, receiptOut); e != nil {
@@ -401,6 +430,9 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	if *libav {
 		argv = append(argv, "--libav-log")
 	}
+	if *bypassACL {
+		argv = append(argv, "--bypass-ecmascript-acl")
+	}
 	if f.NArg() == 1 {
 		argv = append(argv, f.Arg(0))
 	}
@@ -409,8 +441,11 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	var debuggerPID int
 	if *useCollector {
 		reference, _, err := resolveCore(workdir)
-		if err != nil || !regularCoreFile(reference, "support/devtools/gdb/inventory.json") {
-			return fail(errors.New("--gdb-collector requires a C checkout with support/devtools/gdb/inventory.json"))
+		if err != nil {
+			return fail(fmt.Errorf("--gdb-collector requires a C checkout with %s: %w", lifecycleLocations(lifecycleInventory), err))
+		}
+		if _, err = resolveLifecycleArtifact(reference, lifecycleInventory); err != nil {
+			return fail(fmt.Errorf("--gdb-collector: %w", err))
 		}
 		collectorDir, err = os.MkdirTemp(root, "collector-")
 		if err != nil {

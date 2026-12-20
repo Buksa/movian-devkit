@@ -562,6 +562,9 @@ duplicate unterminated-quote diagnostic; dev.11 prints it once.
   collection/reporting and GDB wedge
   handling are not ported.
 
+  **Historical (dev.11):** dev.14 added native GDB-backed failure bundles
+  and wedge diagnostics. Exact Python collection/reporting still differs.
+
 References: pinned [smoke.py](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/mdevlib/smoke.py),
 [harness.py](https://github.com/Buksa/movian/blob/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/mdevlib/harness.py)
 and [scenario JSON](https://github.com/Buksa/movian/tree/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools/smokes).
@@ -1145,3 +1148,51 @@ scope, or ptrace policy.
   amd64. The packaged Linux binary's `--version` was checked directly.
 - No GDB, LSP, or Movian runtime behavior changed; no live re-run was
   needed for the version fix.
+
+## Changes (0.2.0-dev.19)
+
+- The launch guard, collector and offline analyzer use the same lifecycle
+  inventory resolver. S3 uses it for its test plugin too. Each artifact
+  is resolved independently: prefer `support/devtools/lifecycle/`, then
+  fall back to `support/devtools/gdb/` for older checkouts. The inventory
+  must be a regular file, and the fixture must be a plugin directory with
+  a regular manifest. Neither artifact may escape the checkout through
+  symlinks; the fixture manifest must stay within its plugin directory.
+- For the core metadata oracle recipe, `run --bypass-ecmascript-acl`
+  forwards the existing C core switch only to an explicitly opted-in
+  launch with a verified C checkout. The start URL stays last; a later
+  `open` is not a replacement during navigator startup. A Movian Go
+  target or `--core none` is rejected with exit 2. Preview does not
+  enable the switch, and normal launches are unchanged.
+
+### Core Python removal
+
+DevKit still consumes the built `movian-analyze` binary and analyzer
+sources (`support/devtools/analyze/`), metadata artifacts and sources
+(`metadata/`), core `smokes/`, `viewpreview/`, `api-introspector/`,
+`popup_test_plugin/`, optional `example-smokes/` via `smoke --dir`, and
+the two `lifecycle/` artifacts (with the old `gdb/` fallback). These
+dependencies are not the frozen Python mdev. The collector's separate
+embedded Python bridge still requires Python-enabled GDB. A configured
+`legacy_executable` pointing at the core's frozen Python entrypoint will
+stop working if that entrypoint is deleted. This round changes no core
+files and does not certify the core's remaining tests, CI, or editor
+configuration as ready for deletion.
+
+### Dev.19 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| Lifecycle artifact order, fallback and missing paths | `TestResolveLifecycleArtifact`, `TestGDBAnalyzeResolvesLifecycleInventory`, `TestGDBOwnedDisplayEnvironment` | Restoring old-only lookup rejects both artifacts on a new-only checkout; default analysis and new-path fixture launches also fail. |
+| Scoped artifact type and symlinks | `TestResolveLifecycleArtifactRejectsUnsafeCandidates` | Wrong artifact types, or an escaping symlink for the inventory, its parent, the plugin, or the manifest, must never resolve. |
+| Exact oracle recipe, start URL last; safe default | `TestRunCMetadataOracleRecipeArgv`, existing preview no-bypass check in `TestDev10NamedPreview` | Removing option registration rejects the named recipe; dropping the forwarding omits the required argument. Availability is not on by default. |
+| C-only ACL option | `TestRunRejectsMetadataACLFlagForNonC` | Removing target/checkout checks no longer gives the required usage refusal before launch. |
+
+### Dev.19 verification
+
+- Go **1.23.12** on Linux: `go vet ./...`, `go test -count=1 ./...`,
+  `go test -race -count=1 ./...`, and `go build ./cmd/mdev`. Release
+  builds target Linux amd64, Darwin arm64, Windows amd64, and FreeBSD amd64.
+- Tests used temporary checkout artifacts and synthetic processes only.
+  No real Movian or window was started; live C/M7 capture and recapture
+  on the migrated core still need a separate run.

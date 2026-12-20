@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -145,11 +144,11 @@ func readGDBAnalysisEvents(ctx context.Context, input io.Reader) ([]gdbAnalysisE
 func runGDBAnalyze(ctx context.Context, args []string, out, errs io.Writer) int {
 	fs := flag.NewFlagSet("gdb analyze", flag.ContinueOnError)
 	fs.SetOutput(errs)
-	core := fs.String("core", "", "Movian core checkout used to locate the frozen inventory")
+	core := fs.String("core", "", "Movian core checkout with "+lifecycleLocations(lifecycleInventory))
 	inventory := fs.String("inventory", "", "override frozen lifecycle inventory JSON")
 	plugin := fs.String("plugin-id", "", "plugin ID (omit only when a single reload cycle is observed)")
 	fs.Usage = func() {
-		fmt.Fprintln(errs, "Usage: mdev gdb analyze [--inventory FILE] [--plugin-id ID] EVENTS.jsonl")
+		fmt.Fprintln(errs, "Usage: mdev gdb analyze [--core DIR] [--inventory FILE] [--plugin-id ID] EVENTS.jsonl")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -168,15 +167,22 @@ func runGDBAnalyze(ctx context.Context, args []string, out, errs io.Writer) int 
 		return fail(err)
 	}
 	defer f.Close()
-	if *inventory == "" {
+	defaultInventory := *inventory == ""
+	if defaultInventory {
 		root, _, resolveErr := resolveCore(*core)
 		if resolveErr != nil {
-			return fail(fmt.Errorf("locate inventory (or use --inventory): %w", resolveErr))
+			return fail(fmt.Errorf("locate %s (or use --inventory): %w", lifecycleLocations(lifecycleInventory), resolveErr))
 		}
-		*inventory = filepath.Join(root, "support", "devtools", "gdb", "inventory.json")
+		*inventory, err = resolveLifecycleArtifact(root, lifecycleInventory)
+		if err != nil {
+			return fail(err)
+		}
 	}
 	invData, err := lspReadRegular(*inventory, 4<<20)
 	if err != nil {
+		if defaultInventory {
+			err = fmt.Errorf("%s: %w", lifecycleLocations(lifecycleInventory), err)
+		}
 		return fail(err)
 	}
 	var inv gdbAnalysisInventory
