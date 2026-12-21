@@ -87,7 +87,13 @@ func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int
 				fmt.Fprintln(errs, "mdev gdb scenario: cleanup:", err)
 			}
 		}
-		return bad(errors.New("collector-owned startup not verified; inspect startup diagnostics"))
+		if code != 0 {
+			return bad(errors.New("collector-owned launch failed before startup could be verified"))
+		}
+		if !receipt.Ready {
+			return bad(errors.New("collector-owned session did not reach verified UI readiness"))
+		}
+		return bad(errors.New("collector-owned startup receipt did not verify ownership"))
 	}
 	target, err := resolveNamedTarget(*name)
 	if err != nil || target.sessionWitness != receipt.Witness {

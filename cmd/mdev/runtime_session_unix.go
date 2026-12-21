@@ -507,6 +507,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		procStart = processStart(pid)
 	}
 	var launchReadyCtx context.Context
+	startupBegan := time.Now()
 	if namedOwner {
 		var cancel context.CancelFunc
 		launchReadyCtx, cancel = context.WithTimeout(ctx, *readyTimeout)
@@ -618,6 +619,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		readyCtx, cancel := context.WithCancel(launchReadyCtx)
 		defer cancel()
 		tick := time.NewTicker(100 * time.Millisecond)
+		readinessFailure := "HTTP port discovery: no port in runtime log or owned listener probe"
 	waitPort:
 		for {
 			s.Port = runtimeNamedPort(readyCtx, log, pid)
@@ -648,15 +650,18 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			// same witnessed HTTP path as subsequent named commands.
 			if e = runtimeNamedSave(root, s); e != nil {
 				status = fail(e)
-			} else if s.Port > 0 && readyCtx.Err() == nil {
+			} else if s.Port > 0 && readyCtx.Err() != nil {
+				readinessFailure = "HTTP port discovered, but no time left for the UI probe"
+			} else if s.Port > 0 {
 				route := "page:home"
 				if f.NArg() == 1 {
 					route = f.Arg(0)
 				}
-				result := make(chan bool, 1)
+				result := make(chan string, 1)
 				go func() { result <- runtimeWaitNamedReady(readyCtx, *name, route) }()
 				select {
-				case s.Ready = <-result:
+				case readinessFailure = <-result:
+					s.Ready = readinessFailure == ""
 				case e = <-wait:
 					cancel()
 					<-result
@@ -680,7 +685,10 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 				// A vanished caller must not tear down the owned runtime.
 				private := s
 				private.Plugins, private.PreviewStage = nil, ""
-				_ = encode(receipt, io.Discard, runtimeNamedReceipt{runtimeNamedState: private, Control: descriptor})
+				_ = encode(receipt, io.Discard, runtimeNamedReceipt{
+					runtimeNamedState: private, Control: descriptor,
+					ReadinessFailure: readinessFailure, StartupElapsed: time.Since(startupBegan),
+				})
 			}
 		}
 		cancel()

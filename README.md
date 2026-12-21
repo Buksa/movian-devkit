@@ -144,8 +144,10 @@ inserts a command shell.
 - Official Movian Go **8.4.6 Linux amd64**: native probe and property reads exercised on an isolated running release; a void property, unrelated HTTP 200 HTML, and the listener's fallback port were checked.
 - Headless Linux reports for DevKit dev.20/dev.21 cover explicit Go launch,
   preview and smoke on Movian Go **8.4.6.270.g9cb02**, and route smoke and
-  reactive GDB on **C M7**. Named preview on C M7 remains unverified.
-  See the port ledger for the earlier C results and exact coverage.
+  reactive GDB on **C M7**. The dev.22 Linux/Xvfb report also verified
+  named preview on C M7 **5.0.1107.g6a1b1** with a relative include, PNG and
+  JSON fixture. Remote shared paths and Windows/macOS preview are unverified.
+  See the port ledger for exact coverage.
 - Windows and macOS releases are cross-compiled, not run. Linux arm64 build is also cross-compiled; Android, Fire TV, Raspberry Pi, and console runtimes were not tested with this CLI.
 
 DevKit does not scan for arbitrary runtimes. Named launch/stop is Unix-only; platform and runtime coverage differ. See the port ledger for remaining gaps.

@@ -230,7 +230,9 @@ func runtimeNamedStopHint(errs io.Writer, dir string) {
 // Only sent on the private startup pipe; the public run receipt is redacted.
 type runtimeNamedReceipt struct {
 	runtimeNamedState
-	Control runtimeControl `json:"control"`
+	Control          runtimeControl `json:"control"`
+	ReadinessFailure string         `json:"readiness_failure,omitempty"`
+	StartupElapsed   time.Duration  `json:"startup_elapsed,omitempty"`
 }
 
 func runtimeNamedDetach(ctx context.Context, args []string, out, errs io.Writer, readyTimeout time.Duration, capture *runtimeNamedReceipt) error {
@@ -301,7 +303,13 @@ func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Wri
 			return err
 		}
 		if !state.Ready {
-			fmt.Fprintf(errs, "mdev: session %q started but UI readiness was not verified; check the log or retry after startup.\n", state.Name)
+			if receipt.CollectorDir == "" || receipt.ReadinessFailure == "" {
+				fmt.Fprintf(errs, "mdev: session %q started but UI readiness was not verified; check the log or retry after startup.\n", state.Name)
+			} else {
+				fmt.Fprintf(errs, "mdev: session %q started but UI readiness was not verified after %s (port=%d): %s; runtime log: %q; collector log: %q\n",
+					state.Name, receipt.StartupElapsed.Round(time.Millisecond), state.Port, receipt.ReadinessFailure,
+					state.Log, filepath.Join(receipt.CollectorDir, "events.jsonl"))
+			}
 		}
 		return json.NewEncoder(out).Encode(state)
 	case <-ctx.Done():
@@ -313,48 +321,76 @@ func runtimeNamedHandshake(ctx context.Context, proc *exec.Cmd, out, errs io.Wri
 // A C navigator can expose home before GLW starts: HTTP /api/open sends
 // to the UI event sink rather than directly to the navigator. Also require
 // a positive frame width, published by GLW's prepare-frame path in C and Go.
-func runtimeWaitNamedReady(ctx context.Context, name, route string) bool {
+// An empty result means that all original readiness checks passed.
+func runtimeWaitNamedReady(ctx context.Context, name, route string) string {
 	t, err := resolveNamedTarget(name)
 	if err != nil {
-		return false
+		return fmt.Sprintf("named session witness: %v", err)
 	}
 	c := t.client()
 	defer c.CloseIdleConnections()
 	const uiRoot = "global/userinterfaces"
-	ready := func(ctx context.Context) bool {
+	probe := func(ctx context.Context) string {
 		// Prop lookups can create missing nodes on C and Go. Do not resolve
 		// the UI subtree before GLW registers its own UI and width properties.
 		root, err := c.prop(ctx, t.URL, uiRoot)
-		if err != nil || !slices.Contains(root.Children, "ui") {
-			return false
+		if err != nil {
+			return fmt.Sprintf("HTTP UI root: %v", err)
+		}
+		if !slices.Contains(root.Children, "ui") {
+			return uiRoot + ": response has no ui child"
 		}
 		ui, err := c.prop(ctx, t.URL, uiRoot+"/ui")
-		if err != nil || !slices.Contains(ui.Children, "width") {
-			return false
+		if err != nil {
+			return fmt.Sprintf("HTTP UI directory: %v", err)
+		}
+		if !slices.Contains(ui.Children, "width") {
+			return uiRoot + "/ui: response has no width child"
 		}
 		width, err := c.prop(ctx, t.URL, uiRoot+"/ui/width")
 		if err != nil {
-			return false
+			return fmt.Sprintf("HTTP frame width: %v", err)
 		}
 		n, _ := strconv.Atoi(width.Value)
 		if !width.hasValue() || n <= 0 {
-			return false
+			return uiRoot + "/ui/width: response has no positive frame width"
 		}
 		p, err := c.probe(ctx, name, t.target)
-		return err == nil && p.navigationURL == route
+		if err != nil {
+			return fmt.Sprintf("HTTP startup navigation: %v", err)
+		}
+		if p.navigationURL != route {
+			// Startup URLs can contain secrets; report the comparison,
+			// not either raw URL or the property body.
+			return "HTTP startup navigation: response URL does not match the startup route"
+		}
+		return ""
 	}
+	var last string
 	for ctx.Err() == nil {
 		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		ok := ready(probeCtx)
+		failure := probe(probeCtx)
 		cancel()
-		if ok && ctx.Err() == nil {
-			return true
+		if failure == "" {
+			if ctx.Err() == nil {
+				return ""
+			}
+			return "HTTP probes matched but the readiness deadline elapsed"
 		}
+		// Keep the last completed observation if the total deadline
+		// interrupted a retry before it could finish.
+		if ctx.Err() != nil && last != "" {
+			break
+		}
+		last = failure
 		if runtimeSleep(ctx, 100*time.Millisecond) != nil {
 			break
 		}
 	}
-	return false
+	if last == "" {
+		return "HTTP UI probe did not start before the readiness deadline"
+	}
+	return last
 }
 
 var runtimePortLine = regexp.MustCompile(`(?im)(?:http-server\s*:\s*listening on port\s+|\bHTTP\s+\[(?:DEBUG|INFO)\s*\]\s*:\s*(?:HTTP control server )?listening on port\s+)([0-9]{1,5})\b`)

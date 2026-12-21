@@ -18,13 +18,13 @@ A matching command name does not imply equivalent behavior or output.
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc`; the pinned SDK GLW inventory matched the baseline (116 attributes, 90 functions). | Windows launchers/symlinks and more documentation drift cases; TypeScript compiler stays external. |
 | Runtime ownership | Unix foreground and named sessions, lookup, token stop, retained profiles and named UI readiness. On Go 8.4.6.270.g9cb02, dev.20 recorded Go identity both with `run --binary FILE --runtime movian-go` and with a Go target plus binary override. Dev.21 verified Go auto-start readiness and target/runtime conflict refusal. Dev.20 confirmed default/opt-in ECMAScript ACL behavior on both runtimes and seeded plugin-setting readback on Go. | Foreground UI readiness, automated recovery from a killed supervisor with a live child, descendant cleanup and Windows named launch. Runtime use of seeded `smbdebug` was not observed. |
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`. Dev.20 exercised named `open settings:`, property reads and screenshots on Go 8.4.6.270.g9cb02. | Old argument/JSON contracts differ. Reload evidence is fresh per-plugin log output, not an action correlation ID. On the tested Go build `ReloadData` refreshed the page, but the modified JS was not reloaded and the CLI reported missing evidence. |
-| GLW | Named and attached `preview`, recursive offline `check views`. Dev.10 rendered a named view with a relative include and JSON fixture to PNG on Movian Go 8.4.6. Dev.20 confirmed a named fixture screenshot on Go 8.4.6.270.g9cb02. | Named preview on C M7: **UNKNOWN**. Neither supplied report exercises it. A real render with relative include/image, fixture and screenshot is still needed. Attached preview requires an already-loaded helper; remote shared paths are unverified. |
+| GLW | Named and attached `preview`, recursive offline `check views`. Dev.10 rendered a named view with a relative include and JSON fixture to PNG on Movian Go 8.4.6. Dev.20 confirmed a named fixture screenshot on Go 8.4.6.270.g9cb02. The dev.22 Linux/Xvfb probe on C M7 5.0.1107.g6a1b1 verified named and attached preview with a relative include, relative PNG and JSON fixture. | Attached preview requires an already-loaded helper. Remote shared paths and Windows/macOS preview are unverified. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag`. | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract and platform/device matrix. |
 | Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. | Exact Python reports and a matched live comparison of the full suite on M7. The same-page `page:home` smoke still timed out on the tested Go build; the API v2 route pass does not cover it. |
 | X11 helpers | `x11 key/move/drag/wheel` via xdotool; earlier Xvfb checks verified X11 delivery. | xdotool is not bundled; application handling and Wayland/Windows/macOS input are not covered. |
 | Language server / JavaScript | Native full-sync `lsp --stdio`, async diagnostics, dependency invalidation, editor features, framed doctor and offline `check js`. The migrated core points its editor config at the native CLI. | C analyzer and generated metadata are external. Doctor output is not Python-identical; no generator freshness, TypeScript or runtime-engine equivalence check. |
 | Metadata | `metadata verify --artifacts DIR`; the migrated core keeps its metadata tooling. | Only checks finished artifacts. No native source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration. |
-| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. | Live S3 on the migrated `movian6` core was not run in #300. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. Other hosts are offline-only. |
+| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. | The dev.22 S3 probe on the migrated `movian6` core found the relocated artifacts and collected startup events, but UI readiness remained unverified; no reload/Quit workflow ran. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. Other hosts are offline-only. |
 
 [core-retirement]: https://github.com/Buksa/movian/pull/300
 
@@ -1315,3 +1315,52 @@ landed later in [PR #300][core-retirement].
   Go 1.23.12 gates: vet, test, race and builds for Linux amd64,
   macOS arm64, Windows amd64 and FreeBSD amd64. No Movian or window was
   started in this round.
+
+## Changes (0.2.0-dev.23)
+
+- Collector-owned startup readiness failures now report elapsed time,
+  the last port or HTTP check, and paths to the runtime log and
+  `events.jsonl`. Ordinary named `run` keeps its existing warning.
+  Diagnostics go to stderr; they omit the witness,
+  control token, raw route URLs and property bodies. The readiness deadline
+  and the port, identity, frame-width and exact-route checks are unchanged.
+- Source comparison: named `run` and S3 both drain runtime/debugger output
+  to `movian.log` and discover the port for the owned runtime PID.
+  The collector waits for, pins and acknowledges the inferior before the
+  shared port/HTTP readiness code runs; it includes that wait in the same
+  budget (`cmd/mdev/runtime_session_unix.go:466,572–590,634–661`).
+  Both paths use the same UI-directory and navigation predicates
+  (`cmd/mdev/runtime_named_unix.go:325–395`). The Linux socket witness
+  still runs before the HTTP request (`cmd/mdev/attached_target_linux.go:22–70`).
+  S3 uses `--no-preview-helper` and the lifecycle fixture. The supplied
+  dev.22 report finds the 119-entry inventory, logs
+  `lscen145: plugin loaded, resources created: 5`, and records 210 events
+  before SIGINT cleanup. It does not include the port result or individual
+  HTTP responses. That is evidence of a running inferior and loaded plugin,
+  not of a working listener, a positive GLW width or the expected route.
+  **Root cause is not isolated; no speculative fix or longer wait.**
+- The same dev.22 probe verifies named C M7 preview on
+  `5.0.1107.g6a1b1` with a non-uniform 1280×720 screenshot containing the
+  fixture title, relative include and PNG. It refused a view outside the
+  session's dev plugin dirs and a named session without a helper
+  (`--no-preview-helper`). Attached preview passed with an already-loaded
+  helper and allowed input paths. Remote shared paths and Windows/macOS
+  were not tested.
+
+### Dev.23 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| S3 still refuses unready startup; stderr identifies the last port, frame or route check, elapsed time and both log paths; ownership is cleaned up | `TestGDBScenarioStartupDiagnostics` | Restoring the dev.22 readiness path loses the specific diagnostics in all three fixture cases. |
+| Packaged version matches the latest ledger entry | `TestVersionMatchesPortLedger` | Restoring the dev.22 version fails the check. |
+
+### Dev.23 verification
+
+- Go 1.23.12: vet, test, race; Linux amd64, Darwin arm64, Windows amd64
+  and FreeBSD amd64 builds. Tests use fixtures only: no Movian, GDB or
+  window was started.
+- Live follow-up: rerun S3 on C M7 with the migrated core and the same
+  private Xvfb setup. If readiness still fails, retain stderr and the
+  named `movian.log` and `events.jsonl` to locate the failed check. A
+  readiness fix must still prove the actual startup route and frame,
+  then reach reload/Quit with the expected ordered lifecycle evidence.
