@@ -129,7 +129,11 @@ Optional `expected_system_name` is an exact witness at `global/app/systemname`. 
 
 That witness only matches while the home page is active. Choose stable, non-secret properties when possible. Witnesses are hints, not authentication, and can also match another Movian instance configured the same way. The probe reports `runtime_attested: false` even when witnesses match. A property read without a configured witness needs explicit `--allow-unverified`; this flag cannot override a witness mismatch. HTTP commands have a total 5 s default timeout (`--timeout`, maximum 30 s) and a bounded response size. Explicit property reads may display private URLs or metadata; do not share that output without checking it.
 
-For legacy bridging, specify the absolute path to an executable you trust. On POSIX this can be the existing SDK shim. On Windows use an appropriate native executable or an explicit launcher designed to call the existing tool; mdev never inserts a command shell.
+For legacy bridging, specify the absolute path to a separate executable
+you trust, for example one from an older checkout that still ships it.
+Current `movian6` checkouts do not ship the frozen Python executable.
+On Windows, use a native executable or an explicit launcher; mdev never
+inserts a command shell.
 
 ```sh
 ./mdev legacy --config mdev.json --target m6-legacy -- run --help
@@ -138,7 +142,10 @@ For legacy bridging, specify the absolute path to an executable you trust. On PO
 ## Compatibility and scope
 
 - Official Movian Go **8.4.6 Linux amd64**: native probe and property reads exercised on an isolated running release; a void property, unrelated HTTP 200 HTML, and the listener's fallback port were checked.
-- C Movian: the supplied Linux live reports cover dev.2 and dev.3 on 5.0.1107.g6a1b1. Dev.4 adds CLI process fixtures; it was not rerun on that specific build or on official M7 hardware.
+- Headless Linux reports for DevKit dev.20/dev.21 cover explicit Go launch,
+  preview and smoke on Movian Go **8.4.6.270.g9cb02**, and route smoke and
+  reactive GDB on **C M7**. Named preview on C M7 remains unverified.
+  See the port ledger for the earlier C results and exact coverage.
 - Windows and macOS releases are cross-compiled, not run. Linux arm64 build is also cross-compiled; Android, Fire TV, Raspberry Pi, and console runtimes were not tested with this CLI.
 
 DevKit does not scan for arbitrary runtimes. Named launch/stop is Unix-only; platform and runtime coverage differ. See the port ledger for remaining gaps.
@@ -162,14 +169,17 @@ line per binary asset using its exact uploaded filename. Generate this
 release manifest from the binaries being uploaded; the delivery ZIP's
 manifest also covers the bundle and accompanying files.
 
-## Native port preview
+## Native tooling
 
-The Go binary includes native runtime control, diagnostics, STPP, GLW
-preview, smoke scenarios, offline source checks, and a language server. It does
-not invoke Python as a fallback. The explicit `legacy` bridge stays available
-for commands and flags that have not reached parity. This is a development
-preview, **not** a complete replacement for the old toolchain. See
-[the port ledger](docs/PYTHON-PORT.md) for commands and known differences.
+The Go binary provides native runtime control, diagnostics, STPP, GLW
+preview, smoke scenarios, offline checks, and a language server. The
+`movian6` core removed its Python mdev, LSP and GDB tools in
+[`08cbfc5`](https://github.com/Buksa/movian/commit/08cbfc5).
+DevKit now provides those workflows; the SDK remains the authoring layer
+and the core keeps its analyzer, metadata and fixtures. Older checkouts
+may still have the frozen Python tools. DevKit never falls back to them;
+`legacy` is explicit. See [the port ledger](docs/PYTHON-PORT.md) for
+behavioral differences from the frozen baseline.
 
 ### Editor language server
 
@@ -200,9 +210,9 @@ or Python. Launch-attached lifecycle capture uses an external
 binary. The `run --gdb-collector` guard, collector, and default
 `gdb analyze` lookup use the checkout's
 `support/devtools/lifecycle/inventory.json` first, then
-`support/devtools/gdb/inventory.json` for older cores. Go supervises the
-owned instance; the embedded Python bridge runs only inside GDB. No
-ptrace sysctl is changed.
+`support/devtools/gdb/inventory.json` for checkouts before `08cbfc5`.
+Go supervises the owned instance; the embedded Python bridge runs only
+inside GDB. No ptrace sysctl is changed.
 
 ```sh
 mdev gdb capture --name lscapture --core /checkout/movian --display :191  # trace path on stderr
@@ -215,7 +225,8 @@ mdev gdb scenario s4 --name quit-test --core /checkout/movian --display :191
 
 S3 reloads the test plugin and requests Quit; S4 checks natural shutdown.
 S3 loads `support/devtools/lifecycle/lifecycle_test_plugin/` first, then
-`support/devtools/gdb/lifecycle_test_plugin/` for older cores. Use unused names. In these examples, `:191` is an already-running local Xvfb.
+`support/devtools/gdb/lifecycle_test_plugin/` for checkouts before
+`08cbfc5`. Use unused names; `:191` is an already-running local Xvfb.
 Both GDB launch commands accept the same `--display` selector as `run`.
 GDB lifecycle collection still requires C Movian. Offline analysis returns
 a JSON evidence report; exit zero
@@ -415,9 +426,9 @@ that the argument after `--persistent` exactly matches the session profile
 before terminating that exact process yourself. If the identifiers do not
 match, do not signal it. Do not delete `owner.lock`. mdev never signals a
 PID read from its state files.
-The state is private per user and separate from Python mdev. An unnamed
-run remains a foreground supervisor with a started-only receipt and can
-be stopped with its `--socket` descriptor. `--ready-timeout` is for named
+The state is private per user and does not reuse the frozen tool's state.
+An unnamed run remains a foreground supervisor with a started-only receipt
+and can be stopped with its `--socket` descriptor. `--ready-timeout` is for named
 sessions only.
 
 Launch executable precedence: explicit absolute `--binary`, then the
@@ -443,10 +454,7 @@ a relocated C binary. When inference falls back to a configured checkout,
 the CLI reports the selected core and the binary's inferred root on
 stderr. Standalone Movian Go does not require a C checkout, but its
 own resources still need to be installed or resolvable. Do not pass
-`--core none` to a C build that needs its checkout resources. The Go CLI
-is the intended common tool for both engines;
-the SDK remains the plugin documentation and authoring layer. The old Python
-implementation is frozen; still-missing parity is tracked in PYTHON-PORT.md.
+`--core none` to a C build that needs its checkout resources.
 
 ### Verified reloads
 
@@ -457,11 +465,11 @@ after dispatch count. JSON reports `reloaded`, `failed` (including
 the error line), or `timeout` per plugin, and exits nonzero unless all
 reload. Watch prints each result and keeps watching after a failed
 reload. On interruption it exits nonzero if the most recent reload
-failed. C and Movian Go log spellings are recognized. **Movian Go 8.4.6
-does not run its dev-plugin reloader on `ReloadData`**: it refreshes
-the current page, so this version reports plugin timeouts instead of
-false success. Plain `reload` and view-only watch send `ReloadUI` and
-check for new GLW errors; the runtime does not emit per-plugin results
+failed. C and Movian Go log spellings are recognized. In the tested
+Movian Go 8.4.6 build, `ReloadData` refreshed the page without picking up
+changed dev-plugin JS. DevKit reports missing evidence instead of success.
+Plain `reload` and view-only watch send `ReloadUI` and check for new GLW
+errors; the runtime does not emit per-plugin results
 for that action. The default observation window is 2s (`--settle` to
 override). JS polling can finish early once every plugin is accounted
 for. A timeout can mean the plugin was not loaded at startup; check

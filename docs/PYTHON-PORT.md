@@ -5,24 +5,28 @@ Baseline for behavioral comparison (read only):
 - [Movian 6 core at 6a1b1f7](https://github.com/Buksa/movian/tree/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools)
 - [SDK at c9080c6](https://github.com/Buksa/movian-plugin-sdk/tree/c9080c606dc0671f9b893015fe922617d264da3a)
 
-The Go paths do not dispatch into a Python executable. `legacy` is an
-explicit compatibility bridge and is not a native path. This ledger
-distinguishes command coverage from equivalent behaviors. Don't migrate
-automation off the old tool just because the Go command has the same name.
+The `movian6` core removed its Python devtools in
+[`08cbfc5`](https://github.com/Buksa/movian/commit/08cbfc5).
+Parity is measured against the read-only baseline above; “the Python mdev”
+in this ledger means that frozen version. DevKit does not invoke it as a
+fallback. `legacy` runs only an explicitly configured external executable.
+A matching command name does not imply equivalent behavior or output.
 
-| Family | Go preview | Remaining parity gate |
+| Family | Go coverage and live evidence | Remaining parity gate |
 | --- | --- | --- |
-| SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor` | Exact SDK doctor outcomes, built checkout gates, bindir/reachability, freshness details and editor checks differ. |
-| SDK types / viewdoc | `types`, `typefloor`, `viewdoc` | Verify Windows launchers/symlinks and test more doc drift cases; TypeScript compiler stays external. |
-| Runtime ownership | Unix foreground and named detached sessions, lookup, token-based stop, profile reuse and wipe, named UI readiness | Foreground UI readiness, recovery from a forcibly killed supervisor while its child is still alive, descendant cleanup and Windows support. |
-| Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch` | Old argument/JSON contracts differ. A queued action is not proof it took effect. Verified reload uses the C/Go log delta, not an action correlation ID. Preview requires the JS helper already loaded; no implicit install. |
-| GLW | Named and attached `preview`, recursive offline `check views` with deduplicated include diagnostics | Confirm named preview on M7, including GLW assets, and verify remote shared paths before claiming support. |
-| Agent / STPP / diagnostics | `agent`, `stpp`, `diag` | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract, platform/device matrix. |
-| Smoke | Named auto-start/reuse, GLW/JS verification and all eight definitions; private failure transcript, bounded log/state and owned-only optional Linux GDB dump | Live M7 and Movian Go pass/fail comparison, exact Python reports and real GDB wedge behavior remain unverified. |
-| X11 helpers | `x11 key/move/drag/wheel` with xdotool on a chosen local X11 display | Optional xdotool backend (not bundled); not a generic Wayland/Win/macOS input backend. |
-| Language server / JavaScript | Native full-sync `lsp --stdio` with asynchronous analysis, dependency invalidation, included-file diagnostics and editor features; framed `lsp doctor`; offline `check js` | C analyzer/generated metadata remain external. Doctor output and checks are not Python-identical; no generator freshness, TypeScript or runtime engine equivalence check. |
-| Metadata | `metadata verify --artifacts DIR` | This checks finished artifacts only. No source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration yet. |
-| GDB lifecycle | Go host and offline JSONL analyzer; optional new GDB-embedded Python bridge for Linux capture/owned wedge; one S3/S4 driver | Requires external Python-enabled GDB, symbols and C inventory for launch-attached capture. No debugger on other hosts, no Python scenario runner parity, no live runtime GDB attestation. |
+| SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor`. | Exact SDK doctor outcomes, built-checkout gates, bindir/reachability, freshness details and editor checks differ. |
+| SDK types / viewdoc | `types`, `typefloor`, `viewdoc`; the pinned SDK GLW inventory matched the baseline (116 attributes, 90 functions). | Windows launchers/symlinks and more documentation drift cases; TypeScript compiler stays external. |
+| Runtime ownership | Unix foreground and named sessions, lookup, token stop, retained profiles and named UI readiness. On Go 8.4.6.270.g9cb02, dev.20 recorded Go identity both with `run --binary FILE --runtime movian-go` and with a Go target plus binary override. Dev.21 verified Go auto-start readiness and target/runtime conflict refusal. Dev.20 confirmed default/opt-in ECMAScript ACL behavior on both runtimes and seeded plugin-setting readback on Go. | Foreground UI readiness, automated recovery from a killed supervisor with a live child, descendant cleanup and Windows named launch. Runtime use of seeded `smbdebug` was not observed. |
+| Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`. Dev.20 exercised named `open settings:`, property reads and screenshots on Go 8.4.6.270.g9cb02. | Old argument/JSON contracts differ. Reload evidence is fresh per-plugin log output, not an action correlation ID. On the tested Go build `ReloadData` refreshed the page, but the modified JS was not reloaded and the CLI reported missing evidence. |
+| GLW | Named and attached `preview`, recursive offline `check views`. Dev.10 rendered a named view with a relative include and JSON fixture to PNG on Movian Go 8.4.6. Dev.20 confirmed a named fixture screenshot on Go 8.4.6.270.g9cb02. | Named preview on C M7: **UNKNOWN**. Neither supplied report exercises it. A real render with relative include/image, fixture and screenshot is still needed. Attached preview requires an already-loaded helper; remote shared paths are unverified. |
+| Agent / STPP / diagnostics | `agent`, `stpp`, `diag`. | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract and platform/device matrix. |
+| Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. | Exact Python reports and a matched live comparison of the full suite on M7. The same-page `page:home` smoke still timed out on the tested Go build; the API v2 route pass does not cover it. |
+| X11 helpers | `x11 key/move/drag/wheel` via xdotool; earlier Xvfb checks verified X11 delivery. | xdotool is not bundled; application handling and Wayland/Windows/macOS input are not covered. |
+| Language server / JavaScript | Native full-sync `lsp --stdio`, async diagnostics, dependency invalidation, editor features, framed doctor and offline `check js`. The migrated core points its editor config at the native CLI. | C analyzer and generated metadata are external. Doctor output is not Python-identical; no generator freshness, TypeScript or runtime-engine equivalence check. |
+| Metadata | `metadata verify --artifacts DIR`; the migrated core keeps its metadata tooling. | Only checks finished artifacts. No native source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration. |
+| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. | Live S3 on the migrated `movian6` core was not run in #300. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. Other hosts are offline-only. |
+
+[core-retirement]: https://github.com/Buksa/movian/pull/300
 
 ## Quick checks
 
@@ -596,8 +600,8 @@ failed because the direct `/api/open` path in this build did not emit
 C's exact `Opening <URL>` line to verify a same-page open, and `js-reload` failed with the explicit missing-evidence
 diagnostic. These are observed Go results, not M7 results.
 
-M7 still needs a live run of all eight definitions against the same
-core/build used by the Python harness. Pay particular attention to the
+Dev.11 did not run all eight on M7 against the historical Python
+baseline. For a matched comparison, pay particular attention to the
 parked route running again after Cancel, JS reload logs for the loaded
 viewpreview plugin, and the before/after node count in `preview-demo`.
 
@@ -857,9 +861,9 @@ framing mutations also failed their respective cases.
 - Linux requires working pidfds for launch ownership and attached capture.
   Linux reactive capture uses Python-enabled GDB for the identity check.
   macOS, FreeBSD and Windows builds support offline analysis, not live
-  collector/attach. The frozen legacy scripts and external manual crash
-  diagnosis remain available separately. No .d.ts, metadata, preview,
-  runtime-oracle or packaging workflow was ported in this round.
+  collector/attach. The frozen scripts remain available on the historical
+  checkout; external manual crash diagnosis is separate. No .d.ts, metadata,
+  preview, runtime-oracle or packaging workflow was ported in this round.
 
 ### Dev.14 regressions
 
@@ -1179,10 +1183,9 @@ sources (`support/devtools/analyze/`), metadata artifacts and sources
 the two `lifecycle/` artifacts (with the old `gdb/` fallback). These
 dependencies are not the frozen Python mdev. The collector's separate
 embedded Python bridge still requires Python-enabled GDB. A configured
-`legacy_executable` pointing at the core's frozen Python entrypoint will
-stop working if that entrypoint is deleted. This round changes no core
-files and does not certify the core's remaining tests, CI, or editor
-configuration as ready for deletion.
+`legacy_executable` pointing at the frozen entrypoint works only with a
+checkout that retains it. Dev.19 did not change the core; the removal
+landed later in [PR #300][core-retirement].
 
 ### Dev.19 regressions
 
@@ -1287,5 +1290,28 @@ configuration as ready for deletion.
   `go test -race -count=1 ./...`, and `go build ./cmd/mdev`. Release
   builds: Linux amd64, Darwin arm64, Windows amd64 and FreeBSD amd64.
 - Headless fixtures only. No real Movian, debugger, or window was
-  started. Actual reactive GDB capture on a `ptrace_scope=1` host and
-  explicit-binary smoke on a real Movian Go build remain live checks.
+  started in the delivery build. The subsequent live checks are recorded
+  in the dev.22 summary below.
+
+## Changes (0.2.0-dev.22)
+
+- Updated the parity table from the supplied dev.20 and dev.21 headless
+  live reports. Movian Go was `8.4.6.270.g9cb02`; the reports identify
+  the C runtime as M7 without giving its exact build ID. The dev.21
+  reactive-GDB numbers are from the recheck **without** `--gdb-collector`,
+  distinct from the initial launch-attached dump. The only named-preview
+  live evidence in those reports is on Go. The earlier dev.10 Go result
+  also covered a relative include.
+- Documented the current `movian6` tooling after [PR #300][core-retirement]
+  (`08cbfc5`): DevKit is the native mdev/LSP tool, CI pins its binary
+  digest, and the older `gdb/` path remains a compatibility fallback.
+  The historical Python baseline is unchanged.
+- Help/error audit of `cmd/mdev`: no text directs users to the old core
+  Python mdev, so none was changed. Remaining Python references describe
+  the optional Python-enabled GDB; `legacy_executable` is an explicit,
+  generic delegation option, not a fallback.
+- The version constant is the only production code change.
+  `TestVersionMatchesPortLedger` fails when that change is reverted.
+  Go 1.23.12 gates: vet, test, race and builds for Linux amd64,
+  macOS arm64, Windows amd64 and FreeBSD amd64. No Movian or window was
+  started in this round.
