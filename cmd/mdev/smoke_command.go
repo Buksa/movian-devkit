@@ -377,7 +377,7 @@ func (r smokeRunner) step(ctx context.Context, name string, number int, s smokeS
 			if trace.MatchString(delta) {
 				break
 			}
-			// The direct Go /api/open path does not emit C's exact
+			// Older Go /api/open paths did not emit C's exact
 			// "Opening <URL>" line. Other navigator logs do not prove
 			// dispatch. A verified named Go session can substitute a
 			// URL transition, never the page already current before it.

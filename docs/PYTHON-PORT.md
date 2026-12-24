@@ -17,14 +17,14 @@ A matching command name does not imply equivalent behavior or output.
 | SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor`. | Exact SDK doctor outcomes, built-checkout gates, bindir/reachability, freshness details and editor checks differ. |
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc`; the pinned SDK GLW inventory matched the baseline (116 attributes, 90 functions). | Windows launchers/symlinks and more documentation drift cases; TypeScript compiler stays external. |
 | Runtime ownership | Unix foreground and named sessions, lookup, token stop, retained profiles and named UI readiness. On Go 8.4.6.270.g9cb02, dev.20 recorded Go identity both with `run --binary FILE --runtime movian-go` and with a Go target plus binary override. Dev.21 verified Go auto-start readiness and target/runtime conflict refusal. Dev.20 confirmed default/opt-in ECMAScript ACL behavior on both runtimes and seeded plugin-setting readback on Go. | Foreground UI readiness, automated recovery from a killed supervisor with a live child, descendant cleanup and Windows named launch. Runtime use of seeded `smbdebug` was not observed. |
-| Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`. Dev.20 exercised named `open settings:`, property reads and screenshots on Go 8.4.6.270.g9cb02. | Old argument/JSON contracts differ. Reload evidence is fresh per-plugin log output, not an action correlation ID. On the tested Go build `ReloadData` refreshed the page, but the modified JS was not reloaded and the CLI reported missing evidence. |
+| Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`. Dev.20 exercised named `open settings:`, property reads and screenshots on Go 8.4.6.270.g9cb02. The dev.23 probe verified `reload --js` and `watch --js` on Go `0b50419` (8.4.6.290.g0b504): fresh per-plugin results and changed route titles. | Old argument/JSON contracts differ. Reload evidence is fresh per-plugin log output, not an action correlation ID. Older tested Go builds refreshed the page without reloading JS; missing evidence still fails. |
 | GLW | Named and attached `preview`, recursive offline `check views`. Dev.10 rendered a named view with a relative include and JSON fixture to PNG on Movian Go 8.4.6. Dev.20 confirmed a named fixture screenshot on Go 8.4.6.270.g9cb02. The dev.22 Linux/Xvfb probe on C M7 5.0.1107.g6a1b1 verified named and attached preview with a relative include, relative PNG and JSON fixture. | Attached preview requires an already-loaded helper. Remote shared paths and Windows/macOS preview are unverified. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag`. | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract and platform/device matrix. |
-| Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. | Exact Python reports and a matched live comparison of the full suite on M7. The same-page `page:home` smoke still timed out on the tested Go build; the API v2 route pass does not cover it. |
+| Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. The dev.23 probe verified same-page `page:home` on Go `0b50419`, with a fresh `Opening page:home` trace, route, title and loading. | Exact Python reports and a matched live comparison of the full suite on M7. Older tested Go builds timed out on same-page `page:home`; the new probe is not a full-suite run. |
 | X11 helpers | `x11 key/move/drag/wheel` via xdotool; earlier Xvfb checks verified X11 delivery. | xdotool is not bundled; application handling and Wayland/Windows/macOS input are not covered. |
 | Language server / JavaScript | Native full-sync `lsp --stdio`, async diagnostics, dependency invalidation, editor features, framed doctor and offline `check js`. The migrated core points its editor config at the native CLI. | C analyzer and generated metadata are external. Doctor output is not Python-identical; no generator freshness, TypeScript or runtime-engine equivalence check. |
 | Metadata | `metadata verify --artifacts DIR`; the migrated core keeps its metadata tooling. | Only checks finished artifacts. No native source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration. |
-| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. | The dev.22 S3 probe on the migrated `movian6` core found the relocated artifacts and collected startup events, but UI readiness remained unverified; no reload/Quit workflow ran. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. Other hosts are offline-only. |
+| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. | The dev.22 S3 probe on the migrated `movian6` core found the relocated artifacts and collected startup events, but UI readiness remained unverified; no reload/Quit workflow ran. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. Actual GDB capture on a Go child through DevKit remains unverified; other hosts are offline-only. |
 
 [core-retirement]: https://github.com/Buksa/movian/pull/300
 
@@ -235,8 +235,9 @@ that exact engine binary. Startup still does not attest UI readiness.
 - JavaScript reload and watch require a result from every targeted
   plugin in fresh logs. C compile errors override success for the same
   plugin; missing results are timeouts. Movian Go log syntax is
-  recognized, but tested stock 8.4.6 routes `ReloadData` to navigation
-  without reloading the plugin; it correctly times out. UI reload
+  recognized. At dev.5, stock Go 8.4.6 routed `ReloadData` to navigation
+  without reloading the plugin and correctly timed out. See dev.24 for
+  successful evidence on newer Go. UI reload
   watches for fresh GLW errors, not per-plugin completion.
 
 | Regression | Green check | Red check |
@@ -549,17 +550,19 @@ duplicate unterminated-quote diagnostic; dev.11 prints it once.
   and require the queue to drain. Popup children have no persistent ID
   in the HTTP inspector: ambiguous multiple entries are refused instead
   of blindly dismissed. Use a disposable session without concurrent UI
-  input so unrelated popups cannot replace the observed child. The direct
-  Go `/api/open` path does not emit C's exact `Opening <URL>` line.
-  For a known named Go session, an observed transition from a different
-  URL can stand in for that line; unrelated logs or an unchanged URL cannot.
+  input so unrelated popups cannot replace the observed child. The older
+  direct Go `/api/open` path tested in dev.11 did not emit C's exact
+  `Opening <URL>` line. For a known named Go session, an observed transition
+  from a different URL can stand in for that line; unrelated logs or an
+  unchanged URL cannot. The dev.23 probe on Go `0b50419` now verifies
+  same-page navigation with the fresh trace (see dev.24).
 - Reload steps require the same fresh GLW/JS logs as `mdev reload`.
   Every tracked development plugin must have a fresh JS outcome.
-  Go 8.4.6 did not emit per-plugin outcomes for `ReloadData` in the live
-  check below. The supplied master audit also found the direct action
-  routed to page reload, not the dev-plugin reloader. Missing evidence
-  after `ReloadData` fails; the CLI does not assume that other routes or
-  future versions cannot log outcomes.
+  Go 8.4.6 did not emit per-plugin outcomes for `ReloadData` in the older
+  live check below. The then-current Go master audit found the direct
+  action routed to page reload, not the dev-plugin reloader. The dev.23
+  probe verifies both JS reload and watch on `0b50419` (see dev.24).
+  Missing evidence after `ReloadData` still fails.
 - The eight pinned Python definitions use only supported steps:
   `health`, `open` (including `expect_popup`), `preview`, `action`,
   `reload`, `assert_prop`, `assert_log`, `shot` and `sleep`.
@@ -598,7 +601,8 @@ preview-demo, preview-pilot and popup-parks-route. The popup route
 logged `answer=false` and the next clean route opened. `open-home`
 failed because the direct `/api/open` path in this build did not emit
 C's exact `Opening <URL>` line to verify a same-page open, and `js-reload` failed with the explicit missing-evidence
-diagnostic. These are observed Go results, not M7 results.
+diagnostic. These are observations on that older Go build, not M7 results;
+the dev.24 entry records newer evidence.
 
 Dev.11 did not run all eight on M7 against the historical Python
 baseline. For a matched comparison, pay particular attention to the
@@ -1219,13 +1223,14 @@ landed later in [PR #300][core-retirement].
   not use a C checkout as its working directory.
 - `--lang-dir` validates the requested language before seeding; it does
   not select runtime resources. Smoke distinguishes the lack of C's exact
-  `Opening <URL>` line on Go's direct HTTP open path from the absence
+  `Opening <URL>` line on older Go direct HTTP open paths from the absence
   of other navigator traces. Missing fresh per-plugin evidence after
   `ReloadData` still fails; if no owned plugin list is available, the
   action is not sent. In the dev.20 live follow-up on Go
   `8.4.6.270.g9cb02`, `ReloadData` refreshed the page but did not pick up
   an edit to the loaded dev plugin's JS, even after reopening the route.
-  This observation applies to that build, not all Go builds.
+  This observation applies to that older build; the dev.24 entry records
+  successful reload and watch on Go `0b50419`.
 - Failed smoke runs add Go goroutine stacks to their private evidence
   bundle only for a fresh, witnessed Go session that invocation started.
   The request has a 1.2 s deadline; the 0600 file is capped at 1 MiB
@@ -1262,9 +1267,10 @@ landed later in [PR #300][core-retirement].
   C `src/arch/linux/linux_misc.c:158-175` checks
   `MOVIAN_MDEV_ALLOW_GDB=1` before permitting local debugger attachment
   to that process. The Python harness sets it at
-  `support/devtools/mdevlib/harness.py:35,1161`. Go launches are not
-  given this opt-in by DevKit. Attached processes and host sysctls are
-  untouched; the existing ownership checks still govern GDB capture.
+  `support/devtools/mdevlib/harness.py:35,1161`. Dev.21 did not set the
+  opt-in for Go; dev.24 extends it to owned Go launches. Attached processes
+  and host sysctls are untouched; existing ownership checks still govern
+  GDB capture.
 - `smoke run` accepts `--runtime c|movian-go` with `--binary` or
   `--launch-target`. New named sessions persist that runtime; Go's
   navigation, reload and post-failure diagnostics can use the correct
@@ -1279,7 +1285,7 @@ landed later in [PR #300][core-retirement].
 
 | Behavior | Test | Reversion checked |
 | --- | --- | --- |
-| Linux owned C child gets the GDB opt-in; Go and external attach are unchanged | `TestOwnedRuntimeGDBEnvironment` | Removing the opt-in fails the named C and fresh C smoke tests. |
+| Dev.21 Linux owned C child gets the GDB opt-in; external attach unchanged (dev.24 extends the test to owned Go) | `TestOwnedRuntimeGDBEnvironment` | Removing the opt-in fails the named C and fresh C smoke tests. |
 | Explicit Go binary works with `--core none`, saves Go identity, verifies a route without C's log trace, and captures goroutine evidence | `TestSmokeExplicitRuntimeCLI` | Dropping the pass-through fails the Go route and loses Go diagnostics; restoring the old core resolver rejects `none`. |
 | Invalid, empty, missing-source and conflicting runtime selectors are rejected | `TestSmokeRuntimeSelectionGuards` | Dropping smoke's explicit-selector validation or launch conflict check fails the corresponding cases. |
 | Packaged version tracks the latest ledger heading | `TestVersionMatchesPortLedger` | Restoring the dev.20 version fails the version match. |
@@ -1364,3 +1370,46 @@ landed later in [PR #300][core-retirement].
   named `movian.log` and `events.jsonl` to locate the failed check. A
   readiness fix must still prove the actual startup route and frame,
   then reach reload/Quit with the expected ordered lifecycle evidence.
+
+## Changes (0.2.0-dev.24)
+
+- On Linux, the existing owned-runtime launch path sets
+  `MOVIAN_MDEV_ALLOW_GDB=1` for C and Movian Go; no other launch guard
+  changed. No version probe, global environment mutation, sysctl change,
+  or attached-target opt-in. Go builds predating the hook in private
+  master `0b50419` ignore the variable. The C lifecycle collector remains
+  C-only.
+- Supplied **2026-12-21 dev.23 live probe**, DevKit `5a4e09f`,
+  Movian Go private master `0b5041906422b7dbab50ab3ed5dc6692587e24e4`
+  (`8.4.6.290.g0b504`, includes #145/#147/#149), C control
+  `5.0.1107.g6a1b1`, isolated Xvfb: `reload --js` changed the title
+  from ONE to TWO, `watch --js` observed further edits to THREE and FOUR;
+  each had fresh per-plugin `Reloaded dev plugin:` evidence. The
+  same-page `page:home` smoke returned “route, title and loading verified”
+  using a fresh `Opening page:home` log. C reload and same-page control
+  passed. Unlike smoke, `mdev open` itself uses property witnesses and
+  does not consume that log.
+- In that report, dev.23 omitted the GDB variable on an owned Go child;
+  a caller-exported value reached the Go child, and the owned C control
+  received `1`. The Movian Go lead verified GDB and dlv attach with the
+  variable set. Actual GDB capture on a Go child through DevKit has not
+  been run-tested.
+- Help/error audit of `cmd/mdev`: no outdated assertion that Go ignores
+  the GDB opt-in or requires only `ReloadUI`. Updated a stale smoke
+  source comment about the missing navigation trace on older Go.
+  The C-only collector guard, missing-owned-plugin-list refusal and
+  missing-fresh-evidence diagnostics are still valid and unchanged.
+
+### Dev.24 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| Owned Linux C and Go receive `1`; independently launched C and Go keep `0` when attached | `TestOwnedRuntimeGDBEnvironment/{named-c,named-go,fresh-c-smoke,external-attach-m7,external-attach-movian-go}` | Restoring the dev.23 C-only condition fails named-go (observes 0); the other paths remain green. |
+| Packaged version matches latest ledger entry | `TestVersionMatchesPortLedger` | Restoring dev.23 fails the version match. |
+
+### Dev.24 verification
+
+- Go 1.23.12: vet, test, race and builds for Linux amd64, Darwin arm64,
+  Windows amd64 and FreeBSD amd64. Fixture tests only; no Movian, GDB,
+  or window was started in this round. The live evidence above is from
+  the supplied dev.23 report, not a new live dev.24 run.

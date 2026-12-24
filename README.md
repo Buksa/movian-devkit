@@ -248,10 +248,13 @@ capture is attempted only for a session started by that smoke invocation:
 a second debugger; without the collector, reactive attach to an owned
 Linux session is bounded and best effort. `--gdb FILE` selects the debugger.
 On Linux, DevKit sets `MOVIAN_MDEV_ALLOW_GDB=1` only in the environment
-of C Movian sessions it starts. C builds with this hook permit otherwise
+of owned C Movian and Movian Go launches. Builds with the hook (Go private
+master `0b50419`, `8.4.6.290.g0b504`, includes it) permit otherwise
 eligible local debuggers to attach to that process under Yama
-`ptrace_scope=1`; no sysctl is changed. A C instance started without the
-flag will still refuse this non-parent attach under that policy.
+`ptrace_scope=1`; no sysctl is changed. Older Go builds without the hook
+ignore the flag; a build with the hook started without it does not opt in.
+Actual GDB capture through DevKit on a Go child remains unverified; the
+C lifecycle collector is C-only.
 Reusing a named session does not authorize stopping, signalling, or sending
 post-failure diagnostic HTTP to it. Configured endpoints likewise get no
 post-failure HTTP diagnosis.
@@ -370,8 +373,10 @@ Movian. Popup steps require a named session and an empty pre-open popup
 queue. They decline an attributable parked popup, never confirm it, and
 fail if cleanup cannot be verified. JS reload assertions need fresh
 per-plugin log evidence; a missing result fails the step, including on
-Movian Go builds that do not log per-plugin outcomes for `ReloadData`.
-UI steps still require `--allow-ui-actions`.
+older Movian Go builds that do not log per-plugin outcomes for `ReloadData`.
+The supplied dev.23 probe on Go `0b50419` verified the same-page
+`page:home` smoke using a fresh `Opening page:home` log, route, title
+and loading. UI steps still require `--allow-ui-actions`.
 
 #### Preview a plugin view
 
@@ -467,9 +472,11 @@ after dispatch count. JSON reports `reloaded`, `failed` (including
 the error line), or `timeout` per plugin, and exits nonzero unless all
 reload. Watch prints each result and keeps watching after a failed
 reload. On interruption it exits nonzero if the most recent reload
-failed. C and Movian Go log spellings are recognized. In the tested
-Movian Go 8.4.6 build, `ReloadData` refreshed the page without picking up
-changed dev-plugin JS. DevKit reports missing evidence instead of success.
+failed. C and Movian Go log spellings are recognized. The supplied
+dev.23 live probe on Movian Go `0b50419` (`8.4.6.290.g0b504`) verified
+`reload --js` and `watch --js` by fresh `Reloaded dev plugin:` evidence
+and changed page titles. Older tested Go builds refreshed the page but
+did not reload changed JS; missing evidence still fails.
 Plain `reload` and view-only watch send `ReloadUI` and check for new GLW
 errors; the runtime does not emit per-plugin results
 for that action. The default observation window is 2s (`--settle` to

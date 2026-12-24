@@ -148,7 +148,7 @@ func TestOwnedRuntimeGDBEnvironment(t *testing.T) {
 	})
 	for _, tc := range []struct{ name, kind, want string }{
 		{"named-c", "c", "1"},
-		{"named-go", "movian-go", "0"},
+		{"named-go", "movian-go", "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := execNamedFixture(t, mdev, "run", "--name", tc.name, "--binary", binary, "--runtime", tc.kind, "--core", "none")
@@ -170,23 +170,25 @@ func TestOwnedRuntimeGDBEnvironment(t *testing.T) {
 			t.Fatalf("owned smoke child must get flag=1: %s (%v)", out, err)
 		}
 	})
-	t.Run("external-attach", func(t *testing.T) {
-		portFile := filepath.Join(root, "foreign.port")
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		cmd := exec.CommandContext(ctx, binary)
-		cmd.Env = append(os.Environ(), "MDEV_DEV21_PORT_FILE="+portFile)
-		if err := cmd.Start(); err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		defer func() { cancel(); _ = cmd.Wait() }()
-		port := waitForNamedPortFile(t, portFile)
-		cfg := configFile(t, target{Runtime: "m7", URL: "http://127.0.0.1:" + strconv.Itoa(port), ExpectedProperties: map[string]string{"global/app/fixtureptrace": "0"}})
-		out, err := execNamedFixture(t, mdev, "smoke", "run", "foreign", "--dir", root, "--out-dir", root, "--config", cfg, "--target", "tv")
-		if err != nil || !strings.Contains(string(out), "property assertion matched") {
-			t.Fatalf("independently launched child must keep flag=0: %s (%v)", out, err)
-		}
-	})
+	for _, kind := range []string{"m7", "movian-go"} {
+		t.Run("external-attach-"+kind, func(t *testing.T) {
+			portFile := filepath.Join(root, "foreign-"+kind+".port")
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			cmd := exec.CommandContext(ctx, binary)
+			cmd.Env = append(os.Environ(), "MDEV_DEV21_PORT_FILE="+portFile)
+			if err := cmd.Start(); err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			defer func() { cancel(); _ = cmd.Wait() }()
+			port := waitForNamedPortFile(t, portFile)
+			cfg := configFile(t, target{Runtime: kind, URL: "http://127.0.0.1:" + strconv.Itoa(port), ExpectedProperties: map[string]string{"global/app/fixtureptrace": "0"}})
+			out, err := execNamedFixture(t, mdev, "smoke", "run", "foreign", "--dir", root, "--out-dir", root, "--config", cfg, "--target", "tv")
+			if err != nil || !strings.Contains(string(out), "property assertion matched") {
+				t.Fatalf("independently launched child must keep flag=0: %s (%v)", out, err)
+			}
+		})
+	}
 }
 
 func smokeDev21Fixture(t *testing.T, root string) string {
