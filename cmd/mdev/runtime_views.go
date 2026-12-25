@@ -33,7 +33,11 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 	shot := f.Bool("shot", false, "save a local screenshot")
 	dest := f.String("out", "", "screenshot path")
 	f.Bool("json", false, "emit JSON")
-	if e := f.Parse(args[1:]); e != nil {
+	parse := f.Parse
+	if cmd == "watch" {
+		parse = func(args []string) error { return parseRuntimeFlags(f, args) }
+	}
+	if e := parse(args[1:]); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
 			return 0
 		}
@@ -47,6 +51,7 @@ func runRuntimeViews(ctx context.Context, args []string, out, errs io.Writer) in
 		return 2
 	}
 	if cmd == "watch" && f.NArg() != 0 {
+		fmt.Fprintln(errs, "Usage: mdev watch [flags] (no positional arguments)")
 		return 2
 	}
 	t, e := selection.resolve(ctx)

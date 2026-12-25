@@ -19,6 +19,22 @@ import (
 var runtimeLogError = regexp.MustCompile(`(?i)\b(error|fatal|exception)\b`)
 var runtimeActionPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`)
 
+// flag.Parse normally echoes malformed flag names and values. Runtime
+// arguments can contain private URLs or settings, so report static usage
+// instead, preserving the original parser, exit codes and explicit help.
+func parseRuntimeFlags(f *flag.FlagSet, args []string) error {
+	out := f.Output()
+	f.SetOutput(io.Discard)
+	err := f.Parse(args)
+	f.SetOutput(out)
+	if errors.Is(err, flag.ErrHelp) {
+		f.Usage()
+	} else if err != nil {
+		fmt.Fprintf(out, "Usage: mdev %s [flags] (invalid flag or flag value; see --help)\n", f.Name())
+	}
+	return err
+}
+
 func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 	fail := func(e error) int { fmt.Fprintln(errs, "mdev:", e); return 1 }
 	name := args[0]
@@ -38,18 +54,28 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 	var reloadPlugins protocolList
 	f.Var(&reloadPlugins, "plugin", "dev plugin directory to verify (repeatable)")
 	f.Bool("json", false, "emit JSON (the default)")
-	if e := f.Parse(args[1:]); e != nil {
+	if e := parseRuntimeFlags(f, args[1:]); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if *timeout <= 0 || *timeout > 30*time.Second || *depth < 0 || *depth > 8 || *tail < 0 {
+	if *timeout <= 0 || *timeout > 30*time.Second {
+		fmt.Fprintln(errs, "mdev: --timeout must be greater than 0 and no more than 30s")
+		return 2
+	}
+	if *depth < 0 || *depth > 8 {
+		fmt.Fprintln(errs, "mdev: --depth must be between 0 and 8")
+		return 2
+	}
+	if *tail < 0 {
+		fmt.Fprintln(errs, "mdev: --tail must be nonnegative")
 		return 2
 	}
 	switch name {
 	case "key":
 		if f.NArg() == 0 || f.NArg() > 32 {
+			fmt.Fprintln(errs, "Usage: mdev key [flags] KEY... (requires 1 to 32 keys; put flags before keys)")
 			return 2
 		}
 		for _, a := range f.Args() {
@@ -57,12 +83,19 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 				return fail(errors.New("invalid action"))
 			}
 		}
-	case "open", "props":
+	case "open":
 		if f.NArg() != 1 {
+			fmt.Fprintln(errs, "Usage: mdev open [flags] URL (put flags before URL)")
+			return 2
+		}
+	case "props":
+		if f.NArg() != 1 {
+			fmt.Fprintln(errs, "Usage: mdev props [flags] global/PATH (put flags before PATH)")
 			return 2
 		}
 	case "shot", "reload", "log":
 		if f.NArg() != 0 {
+			fmt.Fprintf(errs, "Usage: mdev %s [flags] (no positional arguments)\n", name)
 			return 2
 		}
 	}
@@ -138,6 +171,7 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 	case "key":
 		actions := f.Args()
 		if len(actions) == 0 || len(actions) > 32 {
+			fmt.Fprintln(errs, "Usage: mdev key [flags] KEY... (requires 1 to 32 keys; put flags before keys)")
 			return 2
 		}
 		for _, a := range actions {
@@ -158,6 +192,7 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		return encode(out, errs, map[string]any{"sent": actions, "verified_delivery": false})
 	case "open":
 		if f.NArg() != 1 {
+			fmt.Fprintln(errs, "Usage: mdev open [flags] URL (put flags before URL)")
 			return 2
 		}
 		raw := f.Arg(0)
@@ -235,6 +270,7 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		return encode(out, errs, map[string]any{"path": *output, "sha256": hash, "bytes": len(blob), "format": fmtName, "unchanged": false})
 	case "props":
 		if f.NArg() != 1 {
+			fmt.Fprintln(errs, "Usage: mdev props [flags] global/PATH (put flags before PATH)")
 			return 2
 		}
 		path := strings.Trim(f.Arg(0), "/")
@@ -248,6 +284,7 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		}
 		return encode(out, errs, tree)
 	}
+	fmt.Fprintln(errs, "mdev: unsupported runtime command; see mdev --help")
 	return 2
 }
 

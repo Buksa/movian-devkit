@@ -3,8 +3,9 @@
 Run `go test ./...`, `go vet ./...`, and `go build ./cmd/mdev`. The test
 suite covers both Go package behavior and the command-line entry point.
 Tested local toolchain: Go 1.27.5, Linux amd64. The project's Go directive
-is the minimum required version; the workflow covers that floor and a
-stable version when run on GitHub.
+is the minimum required version (Go 1.23), checked in the local build
+and test gates. There is no GitHub Actions workflow; the disabled workflow
+was removed in `936fbb2`.
 
 ## 0.1.1 regression checks
 

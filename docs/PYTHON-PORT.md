@@ -14,17 +14,17 @@ A matching command name does not imply equivalent behavior or output.
 
 | Family | Go coverage and live evidence | Remaining parity gate |
 | --- | --- | --- |
-| SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor`. | Exact SDK doctor outcomes, built-checkout gates, bindir/reachability, freshness details and editor checks differ. |
+| SDK resolver / doctor | `core`, `core-doctor`, portable target `doctor`. | Exact SDK doctor outcomes differ by design: the SDK answers `mdev doctor` itself. Built-checkout gates, bindir/reachability, freshness details and editor checks differ. |
 | SDK types / viewdoc | `types`, `typefloor`, `viewdoc`; the pinned SDK GLW inventory matched the baseline (116 attributes, 90 functions). | Windows launchers/symlinks and more documentation drift cases; TypeScript compiler stays external. |
 | Runtime ownership | Unix foreground and named sessions, lookup, token stop, retained profiles and named UI readiness. On Go 8.4.6.270.g9cb02, dev.20 recorded Go identity both with `run --binary FILE --runtime movian-go` and with a Go target plus binary override. Dev.21 verified Go auto-start readiness and target/runtime conflict refusal. Dev.20 confirmed default/opt-in ECMAScript ACL behavior on both runtimes and seeded plugin-setting readback on Go. | Foreground UI readiness, automated recovery from a killed supervisor with a live child, descendant cleanup and Windows named launch. Runtime use of seeded `smbdebug` was not observed. |
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`. Dev.20 exercised named `open settings:`, property reads and screenshots on Go 8.4.6.270.g9cb02. The dev.23 probe verified `reload --js` and `watch --js` on Go `0b50419` (8.4.6.290.g0b504): fresh per-plugin results and changed route titles. | Old argument/JSON contracts differ. Reload evidence is fresh per-plugin log output, not an action correlation ID. Older tested Go builds refreshed the page without reloading JS; missing evidence still fails. |
 | GLW | Named and attached `preview`, recursive offline `check views`. Dev.10 rendered a named view with a relative include and JSON fixture to PNG on Movian Go 8.4.6. Dev.20 confirmed a named fixture screenshot on Go 8.4.6.270.g9cb02. The dev.22 Linux/Xvfb probe on C M7 5.0.1107.g6a1b1 verified named and attached preview with a relative include, relative PNG and JSON fixture. | Attached preview requires an already-loaded helper. Remote shared paths and Windows/macOS preview are unverified. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag`. | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract and platform/device matrix. |
-| Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. The dev.23 probe verified same-page `page:home` on Go `0b50419`, with a fresh `Opening page:home` trace, route, title and loading. | Exact Python reports and a matched live comparison of the full suite on M7. Older tested Go builds timed out on same-page `page:home`; the new probe is not a full-suite run. |
+| Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. The dev.23 probe verified same-page `page:home` on Go `0b50419`, with a fresh `Opening page:home` trace, route, title and loading. | Exact Python reports differ; a matched live comparison of the full suite on M7 is not planned because the core removed its Python devtools in `08cbfc5`. Older tested Go builds timed out on same-page `page:home`; the new probe is not a full-suite run. |
 | X11 helpers | `x11 key/move/drag/wheel` via xdotool; earlier Xvfb checks verified X11 delivery. | xdotool is not bundled; application handling and Wayland/Windows/macOS input are not covered. |
 | Language server / JavaScript | Native full-sync `lsp --stdio`, async diagnostics, dependency invalidation, editor features, framed doctor and offline `check js`. The migrated core points its editor config at the native CLI. | C analyzer and generated metadata are external. Doctor output is not Python-identical; no generator freshness, TypeScript or runtime-engine equivalence check. |
 | Metadata | `metadata verify --artifacts DIR`; the migrated core keeps its metadata tooling. | Only checks finished artifacts. No native source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration. |
-| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. Independent dev.24 check (2026-12-24), Go `0b50419` (`8.4.6.290.g0b504`), Linux/Xvfb with `ptrace_scope=1`: reactive capture 15 threads / 230 frames (64 unresolved), released with target still alive; see dev.25. | The dev.22 S3 probe on the migrated `movian6` core found the relocated artifacts and collected startup events, but UI readiness remained unverified; no reload/Quit workflow ran. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. C lifecycle collector remains C-only; a truly hung Go process was not tested; other hosts are offline-only. |
+| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. Independent dev.24 check (2026-12-24), Go `0b50419` (`8.4.6.290.g0b504`), Linux/Xvfb with `ptrace_scope=1`: reactive capture 15 threads / 230 frames (64 unresolved), released with target still alive; see dev.25. | The dev.22 S3 probe on the migrated `movian6` core failed readiness before reload/Quit; its cause remains unknown. A supplied subsequent dev.23 live check reports S3 passed twice on C M7, with reload and clean exit verified; the dev.22 failure did not recur. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. C lifecycle collector remains C-only; a truly hung Go process was not tested; other hosts are offline-only. |
 
 [core-retirement]: https://github.com/Buksa/movian/pull/300
 
@@ -1370,6 +1370,10 @@ landed later in [PR #300][core-retirement].
   named `movian.log` and `events.jsonl` to locate the failed check. A
   readiness fix must still prove the actual startup route and frame,
   then reach reload/Quit with the expected ordered lifecycle evidence.
+  **Follow-up completed (reported with dev.27):** a supplied independent
+  dev.23 live check passed S3 twice on C M7, verifying reload and clean
+  exit. The dev.22 readiness failure did not recur; its cause remains
+  unknown. No new live S3 run was performed for dev.27.
 
 ## Changes (0.2.0-dev.24)
 
@@ -1508,3 +1512,38 @@ above; they were not part of these five full runs. Tests use fixtures;
 no actual Movian runtime or window was started. Cross-platform binaries
 are built for Linux amd64, Darwin arm64, Windows amd64 and FreeBSD amd64
 and are not claims of native runtime testing on those platforms.
+
+## Changes (0.2.0-dev.27)
+
+- Runtime commands `open`, `props`, `key`, `shot`, `log`,
+  `reload`, `watch`, `run`, `stop` and `session` now report
+  positional-argument mistakes, flag limits and invalid run/stop
+  arguments that previously returned exit 2 silently. All existing
+  checks, accepted arguments, flag order, exit codes and JSON output
+  remain unchanged. Flag-parser failures in these commands now use a
+  static one-line usage diagnostic instead of echoing invalid flag
+  names or values. Explicit help still prints the option listing;
+  the already-diagnostic non-Unix session refusal is unchanged.
+- Corrected the SDK doctor distinction, retired Python smoke comparison
+  and supplied dev.23 C M7 S3 evidence in this ledger. Marked the
+  historical S3 follow-up complete without claiming a cause for the
+  dev.22 failure or a new live test. Updated TESTING and ARCHITECTURE
+  to match the removed CI workflow, current native runtime commands
+  and SDK dependency on DevKit.
+
+### Dev.27 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| Argument errors return 2, emit one static stderr line, leave stdout empty, do not expose argument contents | `TestRuntimeArgumentErrors` (41 cases) | On the dev.26 code, 29 silent cases and five flag-parser cases failed the table; after the fix all 41 pass. Existing non-silent limits and the platform refusal remain guarded. |
+| Explicit command help survives the changed flag-error reporting | `TestRuntimeArgumentHelp` | Existing help preserved; exit 0 with option listing. |
+
+### Dev.27 verification
+
+Go 1.23.12 on Linux amd64: `go vet ./...`,
+`go test -count=1 ./...` (170.732 s),
+`go test -race -count=1 ./...` (203.326 s) and
+`go build ./cmd/mdev` passed. The cross-platform packaging gate builds
+Linux amd64, Darwin arm64, Windows amd64 and FreeBSD amd64. No actual
+Movian runtime or window was started. The S3 evidence in the corrected
+ledger is supplied prior live evidence, not a new dev.27 live run.

@@ -19,14 +19,16 @@ and types. This repository does not vendor a Movian runtime or SDK code.
 3. **Runtime contract:** HTTP 200, an empty systemname, and a nonempty
    "(void)" response are not readiness. Check known property values, and
    distinguish a configured target and a matching witness from proof of process
-   identity. For a future plugin smoke test, verify an expected transition,
+   identity. For plugin smoke tests, verify an expected transition,
    not simply a nonempty property.
 4. **Legacy adapter:** forward commands only to an explicitly configured
    legacy executable. Preserve argv, streams and normal exit code. The child
    handles terminal Ctrl+C in the same process group; parent cancellation
-   must not force-kill it before cleanup. Report a signal exit as 130. The old SDK
-   still owns core/types resolution. Child Python/Bash/runtime prerequisites
-   still apply to delegated commands, not to native probe and prop.
+   must not force-kill it before cleanup. Report a signal exit as 130.
+   Native DevKit provides core/types resolution; the SDK handles plugin
+   authoring guidance and its own doctor. Child Python/Bash/runtime
+   prerequisites still apply to delegated commands, not native probe
+   and prop.
 
 ## What the pilot proved
 
@@ -43,18 +45,20 @@ compatibility guarantee. Keep each device/build explicit and verify it in its
 own test. A Windows or macOS cross-build proves nothing about the Movian runtime,
 the collector, or the attached device on that platform.
 
-## Expansion gates and rollback
+## Runtime gates and rollback
 
-- Add screenshot only for a known raw endpoint. Validate returned PNG
-  origin, content and dimensions without external egress. Never fall back
-  to the legacy upload endpoint.
-- For owned local startup, require a disposable profile, listener-to-process
-  proof and explicit OS-specific process ownership. Exercise port collision,
-  stale PID, Ctrl+C, timeout and descendant cleanup. Attach must never kill
-  a user process. A launcher differs from a probe.
-- Promote navigation, plugin install/reload, STPP/MGPP and smoke only after
-  a separate comparison on pinned builds with a synthetic plugin. Check
-  route changes and version-specific errors; do not infer them from success
-  of the existing HTTP endpoint.
-- Keep the Movian Go private → fork → upstream pipeline unchanged. Roll back
-  by running the old SDK mdev; nothing migrates old config or profile data.
+- `shot` uses a known raw screenshot endpoint and validates returned image
+  content and dimensions without external egress. Never fall back to the
+  legacy upload endpoint.
+- `run`, `stop` and `session` manage owned Unix runtimes and isolated
+  profiles. Retain listener-to-process proof and explicit OS-specific
+  ownership guards; exercise port collision, stale PID, Ctrl+C, timeout and
+  descendant cleanup. Attach must never kill a user process.
+- Native navigation, reload/watch, STPP/MGPP and smoke commands are available.
+  Verify route changes, fresh reload evidence and version-specific errors
+  on pinned builds with a synthetic plugin; do not infer them from HTTP
+  success alone. See the parity ledger for verified cases and remaining gates.
+- Keep the Movian Go private → fork → upstream pipeline unchanged. The SDK
+  now requires DevKit: roll back by selecting a compatible prior DevKit
+  binary, not by invoking the frozen Python mdev. Nothing migrates old
+  config or profile data.

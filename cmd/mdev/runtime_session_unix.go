@@ -73,13 +73,18 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	if args[0] == "stop" || args[0] == "session" {
 		socket := f.String("socket", "", "control descriptor printed by mdev run")
 		name := f.String("name", "", "named session")
-		if e := f.Parse(args[1:]); e != nil {
+		if e := parseRuntimeFlags(f, args[1:]); e != nil {
 			if errors.Is(e, flag.ErrHelp) {
 				return 0
 			}
 			return 2
 		}
 		if f.NArg() != 0 || (*name != "" && *socket != "") || (args[0] == "session" && *name == "") {
+			if args[0] == "session" {
+				fmt.Fprintln(errs, "Usage: mdev session --name NAME (no positional arguments)")
+			} else {
+				fmt.Fprintln(errs, "Usage: mdev stop (--name NAME | --socket /absolute/path/control.json) (no positional arguments)")
+			}
 			return 2
 		}
 		if args[0] == "session" {
@@ -106,6 +111,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			return code
 		}
 		if !filepath.IsAbs(*socket) || filepath.Base(*socket) != "control.json" {
+			fmt.Fprintln(errs, "Usage: mdev stop --name NAME or --socket with an absolute path to control.json")
 			return 2
 		}
 		info, e := os.Stat(filepath.Dir(*socket))
@@ -171,16 +177,22 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	f.Var(&specs, "plugin-setting", "PLUGIN:GROUP:KEY=VALUE (repeatable)")
 	f.Var(&plugins, "plugin", "plugin dev directory (repeatable)")
 	f.Var(&plugins, "p", "plugin dev directory (repeatable)")
-	if e := f.Parse(parse); e != nil {
+	if e := parseRuntimeFlags(f, parse); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
 	if f.NArg() > 1 || (f.NArg() == 1 && strings.HasPrefix(f.Arg(0), "-")) {
+		fmt.Fprintln(errs, "Usage: mdev run [flags] [URL] (put flags before URL)")
 		return 2
 	}
-	if (*name != "" && !namePattern.MatchString(*name)) || (*name == "" && (*wipe || namedOwner)) {
+	if *name != "" && !namePattern.MatchString(*name) {
+		fmt.Fprintln(errs, "mdev: --name must be 1 to 64 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+		return 2
+	}
+	if *name == "" && (*wipe || namedOwner) {
+		fmt.Fprintln(errs, "mdev: --wipe requires --name (named supervisor runs also require --name)")
 		return 2
 	}
 	explicitReadyTimeout, explicitRuntime := false, false
