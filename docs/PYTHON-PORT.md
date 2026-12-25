@@ -24,7 +24,7 @@ A matching command name does not imply equivalent behavior or output.
 | X11 helpers | `x11 key/move/drag/wheel` via xdotool; earlier Xvfb checks verified X11 delivery. | xdotool is not bundled; application handling and Wayland/Windows/macOS input are not covered. |
 | Language server / JavaScript | Native full-sync `lsp --stdio`, async diagnostics, dependency invalidation, editor features, framed doctor and offline `check js`. The migrated core points its editor config at the native CLI. | C analyzer and generated metadata are external. Doctor output is not Python-identical; no generator freshness, TypeScript or runtime-engine equivalence check. |
 | Metadata | `metadata verify --artifacts DIR`; the migrated core keeps its metadata tooling. | Only checks finished artifacts. No native source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration. |
-| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. | The dev.22 S3 probe on the migrated `movian6` core found the relocated artifacts and collected startup events, but UI readiness remained unverified; no reload/Quit workflow ran. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. Actual GDB capture on a Go child through DevKit remains unverified; other hosts are offline-only. |
+| GDB lifecycle | Native host, offline JSONL analysis, Linux capture and S3/S4. Dev.21 on C M7 with `ptrace_scope=1`: launch-attached smoke dump 24 threads / 222 frames; reactive recheck 23 threads / 213 frames, capture released and target still alive. Independent dev.24 check (2026-12-24), Go `0b50419` (`8.4.6.290.g0b504`), Linux/Xvfb with `ptrace_scope=1`: reactive capture 15 threads / 230 frames (64 unresolved), released with target still alive; see dev.25. | The dev.22 S3 probe on the migrated `movian6` core found the relocated artifacts and collected startup events, but UI readiness remained unverified; no reload/Quit workflow ran. Intentional smoke failure does not prove true wedge recovery or lifecycle balance. Launch-attached capture needs Python-enabled GDB, C symbols and inventory. C lifecycle collector remains C-only; a truly hung Go process was not tested; other hosts are offline-only. |
 
 [core-retirement]: https://github.com/Buksa/movian/pull/300
 
@@ -1392,8 +1392,9 @@ landed later in [PR #300][core-retirement].
 - In that report, dev.23 omitted the GDB variable on an owned Go child;
   a caller-exported value reached the Go child, and the owned C control
   received `1`. The Movian Go lead verified GDB and dlv attach with the
-  variable set. Actual GDB capture on a Go child through DevKit has not
-  been run-tested.
+  variable set. Actual GDB capture on a Go child through DevKit had not
+  been run-tested when dev.24 was written; it was verified afterwards on
+  2026-12-24 (see dev.25).
 - Help/error audit of `cmd/mdev`: no outdated assertion that Go ignores
   the GDB opt-in or requires only `ReloadUI`. Updated a stale smoke
   source comment about the missing navigation trace on older Go.
@@ -1412,4 +1413,30 @@ landed later in [PR #300][core-retirement].
 - Go 1.23.12: vet, test, race and builds for Linux amd64, Darwin arm64,
   Windows amd64 and FreeBSD amd64. Fixture tests only; no Movian, GDB,
   or window was started in this round. The live evidence above is from
-  the supplied dev.23 report, not a new live dev.24 run.
+  the supplied dev.23 report, not a new live dev.24 run at the time of
+  writing. The subsequent independent check is recorded below.
+
+## Changes (0.2.0-dev.25)
+
+- Documentation only, plus the version constant. Independent live check
+  on 2026-12-24: DevKit `bfa0b20` (dev.24), Movian Go `0b50419`
+  (`8.4.6.290.g0b504`), headless Linux with private Xvfb and Yama
+  `ptrace_scope=1`. An intentional smoke failure produced successful
+  reactive GDB capture: 15 threads / 230 frames (64 unresolved, `??`);
+  capture released, target alive afterwards. `goroutines.txt` contained
+  54 goroutines. The dev.23 control with the same smoke and Go binary
+  failed to attach under `ptrace_scope` (0 threads / 0 frames).
+  `--gdb-collector` remains refused on Go by design; it requires an
+  owned named C Movian session. A truly hung Go process and non-Linux
+  runtime behavior were not tested.
+- Removed stale/unverified wording in the README and parity ledger,
+  preserving the historical dev.24 verification scope.
+
+### Dev.25 verification
+
+- `TestVersionMatchesPortLedger` guards the version bump: the new ledger
+  entry with the old constant fails.
+- Go 1.23.12: vet, test, race and builds for Linux amd64, Darwin arm64,
+  Windows amd64 and FreeBSD amd64; fixture tests only, no Movian
+  or window started. The live GDB evidence is the independent check
+  above, not a new live dev.25 run.

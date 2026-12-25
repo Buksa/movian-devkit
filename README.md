@@ -253,8 +253,11 @@ master `0b50419`, `8.4.6.290.g0b504`, includes it) permit otherwise
 eligible local debuggers to attach to that process under Yama
 `ptrace_scope=1`; no sysctl is changed. Older Go builds without the hook
 ignore the flag; a build with the hook started without it does not opt in.
-Actual GDB capture through DevKit on a Go child remains unverified; the
-C lifecycle collector is C-only.
+On 2026-12-24, an independent headless Linux check of DevKit
+`bfa0b20` with that Go build and `ptrace_scope=1` verified reactive GDB
+on an intentionally failed smoke: 15 threads / 230 frames (64 unresolved),
+capture released and target still alive. A truly hung Go process was not
+tested; the C lifecycle collector is C-only.
 Reusing a named session does not authorize stopping, signalling, or sending
 post-failure diagnostic HTTP to it. Configured endpoints likewise get no
 post-failure HTTP diagnosis.
@@ -271,7 +274,8 @@ has a 1.2-second budget. A successful dump is saved as private
 or `not-applicable` with a reason where appropriate.
 The dump can contain sensitive values; review it before sharing. An HTTP
 timeout gives no stack evidence. This is separate from reactive GDB and
-does not substitute for native lifecycle traces.
+does not substitute for native lifecycle traces. For Go hangs,
+`goroutines.txt` is generally more useful; GDB adds native and cgo threads.
 
 An unrelated SIGSTOP, including a late stop
 whose sender has already exited and cannot be verified, remains held in GDB.
@@ -374,7 +378,7 @@ queue. They decline an attributable parked popup, never confirm it, and
 fail if cleanup cannot be verified. JS reload assertions need fresh
 per-plugin log evidence; a missing result fails the step, including on
 older Movian Go builds that do not log per-plugin outcomes for `ReloadData`.
-The supplied dev.23 probe on Go `0b50419` verified the same-page
+The dev.23 probe on Go `0b50419` verified the same-page
 `page:home` smoke using a fresh `Opening page:home` log, route, title
 and loading. UI steps still require `--allow-ui-actions`.
 
@@ -472,7 +476,7 @@ after dispatch count. JSON reports `reloaded`, `failed` (including
 the error line), or `timeout` per plugin, and exits nonzero unless all
 reload. Watch prints each result and keeps watching after a failed
 reload. On interruption it exits nonzero if the most recent reload
-failed. C and Movian Go log spellings are recognized. The supplied
+failed. C and Movian Go log spellings are recognized. The
 dev.23 live probe on Movian Go `0b50419` (`8.4.6.290.g0b504`) verified
 `reload --js` and `watch --js` by fresh `Reloaded dev plugin:` evidence
 and changed page titles. Older tested Go builds refreshed the page but
