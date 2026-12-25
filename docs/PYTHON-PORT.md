@@ -1440,3 +1440,71 @@ landed later in [PR #300][core-retirement].
   Windows amd64 and FreeBSD amd64; fixture tests only, no Movian
   or window started. The live GDB evidence is the independent check
   above, not a new live dev.25 run.
+
+## Changes (0.2.0-dev.26)
+
+- Test-only LSP deadline correction: the initial diagnostic for
+  `TestLSPMacroSymbolsLinear` has 40 s and the final worker join has
+  15 s. The 1.5 s combined outline/hover budget, 400-entry count,
+  hidden-macro exclusions, intact framing, shutdown acknowledgement,
+  clean exit, empty stderr and no post-shutdown frames remain required.
+  Other LSP tests still use the one-second exit deadline, including
+  `TestLSPDebounceGenerationAndFraming` with a deliberately blocked
+  analyzer and snapshot cleanup.
+- Investigation on dev.25, Go 1.23.12/Linux: three isolated instrumented
+  macro runs took 4.01–5.48 s to receive initial diagnostics. With two
+  race-instrumented test processes pinned to one CPU (two runs each),
+  diagnostics took 16.51–21.70 s, exceeding the old 8 s setup budget.
+  These diagnostic probes used an extended setup deadline, not a
+  weakened outline/hover assertion. A separate temporary synchronization
+  probe initiated shutdown precisely as a cached dependency poll began.
+  All three runs exceeded the old 1 s exit deadline; goroutine stacks
+  showed the server in `workers.Wait` and the analysis worker in Go's
+  regexp engine via `lspLiteralIncludes`/`includeFingerprint`. Each
+  returned code 0 roughly 0.42–0.47 s after the old deadline, without
+  an analyzer process stuck or a reported data race. The bounded
+  half-megabyte scan finishes before the worker sees cancellation.
+  This reproduces the timeout mechanism, not proof of the exact original
+  run's stack. No deadlock was observed in these probes; no production
+  LSP behavior or analyzer timeout was changed. Temporary diagnostic
+  instrumentation was removed.
+- Linux GDB fixture helper waits for a nonempty result rather than
+  returning when a writer has only created the file. Audited all callers:
+  `budget`, `return`, `sent` and `child-display` are expected to
+  contain data; guards for deliberately absent files use `os.Stat` or
+  `os.ReadFile` directly. The existing 10 s deadline is unchanged.
+  `TestCollectorSupervisorFixtureWaitsForNonEmptyResult` creates an
+  empty exit-code file, writes 0 after a short delay and requires 0.
+  With the original helper it failed with `read incomplete exit-code
+  file: ""`; with the change it passed.
+
+### Dev.26 regressions
+
+| Behavior | Test | Evidence |
+| --- | --- | --- |
+| Large macro fixture completes setup and shutdown without conflating dependency scan time with outline latency | `TestLSPMacroSymbolsLinear` | Contended dev.25 setup exceeded 8 s; synchronized dev.25 shutdown exceeded 1 s in 3/3 probes, then returned 0; 1.5 s performance budget unchanged. |
+| Cancellation of a deliberately blocked analyzer and snapshot cleanup | `TestLSPDebounceGenerationAndFraming` | Existing one-second exit guard retained. |
+| Wait for the supervisor result, not just an empty file | `TestCollectorSupervisorFixtureWaitsForNonEmptyResult` | Original helper failed; fixed helper passed. |
+| Packaged version matches latest ledger entry | `TestVersionMatchesPortLedger` | Existing version guard. |
+
+### Dev.26 verification
+
+Go 1.23.12, Linux amd64, five consecutive full uncached
+`go test -race -count=1 ./...` runs (no test retries, no additional skips,
+no other gate run in parallel):
+
+| Run | Result | Package test duration |
+| --- | --- | --- |
+| 1 | PASS | 200.222 s |
+| 2 | PASS | 197.627 s |
+| 3 | PASS | 200.299 s |
+| 4 | PASS | 197.738 s |
+| 5 | PASS | 201.971 s |
+
+No failures or race reports in the five full runs. `go vet ./...`,
+`go test -count=1 ./...` (176.419 s), and `go build ./cmd/mdev`
+also passed. The red diagnostic probes before the fix are recorded
+above; they were not part of these five full runs. Tests use fixtures;
+no actual Movian runtime or window was started. Cross-platform binaries
+are built for Linux amd64, Darwin arm64, Windows amd64 and FreeBSD amd64
+and are not claims of native runtime testing on those platforms.

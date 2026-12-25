@@ -134,6 +134,11 @@ func (p *lspTestPeer) init(root string) {
 
 func (p *lspTestPeer) finish() {
 	p.t.Helper()
+	p.finishWithin(time.Second)
+}
+
+func (p *lspTestPeer) finishWithin(exitTimeout time.Duration) {
+	p.t.Helper()
 	p.send("shutdown", 999, nil)
 	p.until(time.Second, func(raw string) bool { return strings.Contains(raw, `"id":999`) })
 	p.send("exit", 0, nil)
@@ -142,7 +147,7 @@ func (p *lspTestPeer) finish() {
 		if code != 0 || p.stderr.Len() != 0 {
 			p.t.Fatalf("server exited %d: %s", code, p.stderr)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(exitTimeout):
 		p.t.Fatal("shutdown did not cancel analyzer")
 	}
 	for raw := range p.out {

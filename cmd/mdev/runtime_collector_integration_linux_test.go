@@ -244,13 +244,32 @@ func collectorSupervisorFixtureFile(t *testing.T, name string) []byte {
 	until := time.Now().Add(10 * time.Second)
 	for {
 		data, err := os.ReadFile(filepath.Join(root, name))
-		if err == nil {
+		if err == nil && len(data) != 0 {
 			return data
 		}
 		if time.Now().After(until) {
 			t.Fatalf("missing fixture result %q", name)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A supervisor may create the exit-code file before writing its contents.
+func TestCollectorSupervisorFixtureWaitsForNonEmptyResult(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("MDEV_COLLECTOR_FIXTURE", root)
+	path := lspTestFile(t, filepath.Join(root, "return"), "", 0600)
+	written := make(chan error, 1)
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		written <- os.WriteFile(path, []byte("0"), 0600)
+	}()
+	got := collectorSupervisorFixtureFile(t, "return")
+	if err := <-written; err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "0" {
+		t.Fatalf("read incomplete exit-code file: %q", got)
 	}
 }
 
