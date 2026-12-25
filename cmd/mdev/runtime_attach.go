@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,8 +21,8 @@ var runtimeLogError = regexp.MustCompile(`(?i)\b(error|fatal|exception)\b`)
 var runtimeActionPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$`)
 
 // flag.Parse normally echoes malformed flag names and values. Runtime
-// arguments can contain private URLs or settings, so report static usage
-// instead, preserving the original parser, exit codes and explicit help.
+// arguments can contain private URLs or settings; report only a registered
+// flag name, or static usage for unknown errors, preserving parser behavior.
 func parseRuntimeFlags(f *flag.FlagSet, args []string) error {
 	out := f.Output()
 	f.SetOutput(io.Discard)
@@ -30,9 +31,51 @@ func parseRuntimeFlags(f *flag.FlagSet, args []string) error {
 	if errors.Is(err, flag.ErrHelp) {
 		f.Usage()
 	} else if err != nil {
-		fmt.Fprintf(out, "Usage: mdev %s [flags] (invalid flag or flag value; see --help)\n", f.Name())
+		if name := runtimeFlagErrorName(f, err); name != "" {
+			fmt.Fprintf(out, "mdev: invalid or missing value for --%s; see mdev %s --help\n", name, f.Name())
+		} else {
+			fmt.Fprintf(out, "Usage: mdev %s [flags] (invalid flag or flag value; see --help)\n", f.Name())
+		}
 	}
 	return err
+}
+
+// Recognize the standard flag parser's errors for a defined flag. Quoted
+// values must be consumed as one literal, not searched for a flag-like
+// substring. Any unfamiliar format or unregistered name fails closed.
+func runtimeFlagErrorName(f *flag.FlagSet, err error) string {
+	msg := err.Error()
+	name, ok := strings.CutPrefix(msg, "flag needs an argument: -")
+	if !ok {
+		if rest, found := strings.CutPrefix(msg, "invalid boolean flag "); found {
+			name, _, ok = strings.Cut(rest, ": ")
+		} else {
+			rest, found := strings.CutPrefix(msg, "invalid value ")
+			middle := " for flag -"
+			if !found {
+				rest, found = strings.CutPrefix(msg, "invalid boolean value ")
+				middle = " for -"
+			}
+			if !found {
+				return ""
+			}
+			value, e := strconv.QuotedPrefix(rest)
+			if e != nil {
+				return ""
+			}
+			rest, found = strings.CutPrefix(rest[len(value):], middle)
+			if !found {
+				return ""
+			}
+			name, _, ok = strings.Cut(rest, ": ")
+		}
+	}
+	if ok {
+		if defined := f.Lookup(name); defined != nil {
+			return defined.Name
+		}
+	}
+	return ""
 }
 
 func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
@@ -158,9 +201,6 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		}
 		return 0
 	}
-	if name != "key" && name != "open" && name != "shot" && name != "props" && name != "reload" {
-		return fail(errors.New("unsupported runtime command"))
-	}
 	switch name {
 	case "reload":
 		action := "ReloadUI"
@@ -170,15 +210,6 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		return runtimeReload(ctx, c, t.target, *logPath, action, reloadPlugins, *settle, out, errs)
 	case "key":
 		actions := f.Args()
-		if len(actions) == 0 || len(actions) > 32 {
-			fmt.Fprintln(errs, "Usage: mdev key [flags] KEY... (requires 1 to 32 keys; put flags before keys)")
-			return 2
-		}
-		for _, a := range actions {
-			if !runtimeActionPattern.MatchString(a) {
-				return fail(errors.New("invalid action"))
-			}
-		}
 		for i, a := range actions {
 			if i > 0 {
 				if e = runtimeSleep(ctx, 300*time.Millisecond); e != nil {
@@ -191,10 +222,6 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		}
 		return encode(out, errs, map[string]any{"sent": actions, "verified_delivery": false})
 	case "open":
-		if f.NArg() != 1 {
-			fmt.Fprintln(errs, "Usage: mdev open [flags] URL (put flags before URL)")
-			return 2
-		}
 		raw := f.Arg(0)
 		u, e := url.Parse(raw)
 		if e != nil || u.Scheme == "" || hasControl(raw) || len(raw) > 8192 {
@@ -269,10 +296,6 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 		}
 		return encode(out, errs, map[string]any{"path": *output, "sha256": hash, "bytes": len(blob), "format": fmtName, "unchanged": false})
 	case "props":
-		if f.NArg() != 1 {
-			fmt.Fprintln(errs, "Usage: mdev props [flags] global/PATH (put flags before PATH)")
-			return 2
-		}
 		path := strings.Trim(f.Arg(0), "/")
 		if !validPropPath(path) {
 			return fail(errors.New("expected global/... property path"))
@@ -283,9 +306,9 @@ func runRuntime(ctx context.Context, args []string, out, errs io.Writer) int {
 			return fail(fmt.Errorf("reading property: %v", tree["error"]))
 		}
 		return encode(out, errs, tree)
+	default:
+		return fail(errors.New("unsupported runtime command"))
 	}
-	fmt.Fprintln(errs, "mdev: unsupported runtime command; see mdev --help")
-	return 2
 }
 
 func runtimeSleep(ctx context.Context, d time.Duration) error {

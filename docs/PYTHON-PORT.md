@@ -5,8 +5,9 @@ Baseline for behavioral comparison (read only):
 - [Movian 6 core at 6a1b1f7](https://github.com/Buksa/movian/tree/6a1b1f773c3a7f7aa2cc7a54794553d35ba0812d/support/devtools)
 - [SDK at c9080c6](https://github.com/Buksa/movian-plugin-sdk/tree/c9080c606dc0671f9b893015fe922617d264da3a)
 
-The `movian6` core removed its Python devtools in
-[`08cbfc5`](https://github.com/Buksa/movian/commit/08cbfc5).
+The `movian6` core removed its Python mdev, LSP and GDB tooling in
+[`08cbfc5`](https://github.com/Buksa/movian/commit/08cbfc5);
+the metadata Python scripts under `support/devtools/metadata/` remain.
 Parity is measured against the read-only baseline above; “the Python mdev”
 in this ledger means that frozen version. DevKit does not invoke it as a
 fallback. `legacy` runs only an explicitly configured external executable.
@@ -20,7 +21,7 @@ A matching command name does not imply equivalent behavior or output.
 | Attached runtime | `open`, `key`, `shot`, `props`, `log`, `reload`, `watch`. Dev.20 exercised named `open settings:`, property reads and screenshots on Go 8.4.6.270.g9cb02. The dev.23 probe verified `reload --js` and `watch --js` on Go `0b50419` (8.4.6.290.g0b504): fresh per-plugin results and changed route titles. | Old argument/JSON contracts differ. Reload evidence is fresh per-plugin log output, not an action correlation ID. Older tested Go builds refreshed the page without reloading JS; missing evidence still fails. |
 | GLW | Named and attached `preview`, recursive offline `check views`. Dev.10 rendered a named view with a relative include and JSON fixture to PNG on Movian Go 8.4.6. Dev.20 confirmed a named fixture screenshot on Go 8.4.6.270.g9cb02. The dev.22 Linux/Xvfb probe on C M7 5.0.1107.g6a1b1 verified named and attached preview with a relative include, relative PNG and JSON fixture. | Attached preview requires an already-loaded helper. Remote shared paths and Windows/macOS preview are unverified. |
 | Agent / STPP / diagnostics | `agent`, `stpp`, `diag`. | Wider HTTP audit / STPP echo and raw-query probes, exact JSON contract and platform/device matrix. |
-| Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. The dev.23 probe verified same-page `page:home` on Go `0b50419`, with a fresh `Opening page:home` trace, route, title and loading. | Exact Python reports differ; a matched live comparison of the full suite on M7 is not planned because the core removed its Python devtools in `08cbfc5`. Older tested Go builds timed out on same-page `page:home`; the new probe is not a full-suite run. |
+| Smoke | Dev.21 on headless Go 8.4.6.270.g9cb02: explicit Go auto-start passed an API v2 route and title assertion; an intentional assertion failure captured 53 goroutine records. Dev.21 on headless C M7: route passed before the intentional assertion failure and private GDB evidence was retained. Separately, [core PR #300][core-retirement] reports 8/8 C smoke scenarios after migration on `movian6`. The dev.23 probe verified same-page `page:home` on Go `0b50419`, with a fresh `Opening page:home` trace, route, title and loading. | Exact Python reports differ; a matched live comparison of the full suite on M7 is not planned because the core removed its Python mdev in `08cbfc5`. Older tested Go builds timed out on same-page `page:home`; the new probe is not a full-suite run. |
 | X11 helpers | `x11 key/move/drag/wheel` via xdotool; earlier Xvfb checks verified X11 delivery. | xdotool is not bundled; application handling and Wayland/Windows/macOS input are not covered. |
 | Language server / JavaScript | Native full-sync `lsp --stdio`, async diagnostics, dependency invalidation, editor features, framed doctor and offline `check js`. The migrated core points its editor config at the native CLI. | C analyzer and generated metadata are external. Doctor output is not Python-identical; no generator freshness, TypeScript or runtime-engine equivalence check. |
 | Metadata | `metadata verify --artifacts DIR`; the migrated core keeps its metadata tooling. | Only checks finished artifacts. No native source scanner, template generator, runtime-oracle adoption or reference .d.ts compiler calibration. |
@@ -1547,3 +1548,45 @@ Go 1.23.12 on Linux amd64: `go vet ./...`,
 Linux amd64, Darwin arm64, Windows amd64 and FreeBSD amd64. No actual
 Movian runtime or window was started. The S3 evidence in the corrected
 ledger is supplied prior live evidence, not a new dev.27 live run.
+
+## Changes (0.2.0-dev.28)
+
+- Known flag-parser failures now name the registered flag, without
+  printing the supplied value or raw parser error. The parser is still
+  Go's `flag.Parse` with the same options and exit codes. Recognize its
+  defined-flag value/missing-argument errors, consume quoted values as
+  whole literals, and emit only a name found in the FlagSet. Unknown
+  names and unrecognized syntax retain the generic usage line.
+- Removed the second key count/action checks and open/props positional
+  checks: the first switch checks them before target resolution, and
+  no code changes the parsed arguments afterwards. The only production
+  callers are the CLI dispatch and preview's internal open/shot calls;
+  the direct test caller also goes through the same checks. Folded the
+  unsupported-command guard into the final switch default, preserving
+  its original exit 1 and message and removing the unreachable exit 2.
+  Both stop argument-refusal branches use one usage string; selectors,
+  control-file checks, and all acceptance rules remain unchanged.
+- Corrected rollback instructions with the SDK shim's
+  `lib/devkit.pin` version and release hash checks (read
+  `lib/devkit.sh`); clarified the core retirement scope in this ledger.
+  The tree at core `08cbfc5` still contains
+  `support/devtools/metadata/gen.py`,
+  `check_reference_dts.py` and the metadata diagnostic capture script.
+  The SDK and core were not changed.
+
+### Dev.28 regressions
+
+| Behavior | Test | Reversion checked |
+| --- | --- | --- |
+| Defined flags are identified; malformed values (including quoted text containing a different flag-like string), unknown flags and malformed syntax remain redacted; exit 2, one stderr line, empty stdout | `TestRuntimeArgumentErrors` (49 cases) | On dev.27, 10 expected specific flag messages failed; the updated checks also require exact lines without argument content. |
+| Both stop argument-refusal branches give identical usage | `TestRuntimeArgumentErrors` | Three socket/selector cases failed on dev.27's different usage; all pass with the shared text. |
+| Original key/open/props guards and help retained | `TestRuntimeArgumentErrors`, `TestRuntimeArgumentHelp`, `TestRuntimeAttachOperations` | Existing invalid-argument and valid-operation coverage retained; no change to parsing or supported commands. |
+
+### Dev.28 verification
+
+Go 1.23.12 on Linux amd64: `go vet ./...`,
+`go test -count=1 ./...` (169.680 s),
+`go test -race -count=1 ./...` (192.713 s) and
+`go build ./cmd/mdev` passed. The packaging gate builds Linux amd64,
+Darwin arm64, Windows amd64 and FreeBSD amd64. Tests use fixtures; no
+actual Movian runtime or window was started.

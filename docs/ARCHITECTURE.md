@@ -59,6 +59,9 @@ the collector, or the attached device on that platform.
   on pinned builds with a synthetic plugin; do not infer them from HTTP
   success alone. See the parity ledger for verified cases and remaining gates.
 - Keep the Movian Go private → fork → upstream pipeline unchanged. The SDK
-  now requires DevKit: roll back by selecting a compatible prior DevKit
-  binary, not by invoking the frozen Python mdev. Nothing migrates old
-  config or profile data.
+  now requires DevKit. For rollback through its shim, select a compatible
+  prior DevKit binary and the matching SDK pin in `lib/devkit.pin`
+  (version, commit and release asset hashes), or use an SDK checkout already
+  pinned to that version. The shim checks the version and the hash of
+  marked release downloads. Do not invoke the frozen Python mdev.
+  Nothing migrates old config or profile data.

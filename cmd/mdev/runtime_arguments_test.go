@@ -17,6 +17,8 @@ func runtimeArgumentTestsUnix() bool {
 
 func TestRuntimeArgumentErrors(t *testing.T) {
 	const private = "PRIVATE_ARGUMENT_CONTENT"
+	const unknown = "PRIVATE_UNKNOWN_FLAG"
+	const stopUsage = "Usage: mdev stop (--name NAME | --socket /absolute/path/control.json) (no positional arguments)\n"
 	root := t.TempDir()
 	config := filepath.Join(root, "mdev.json")
 	if err := os.WriteFile(config, []byte(`{"version":1,"targets":{"tv":{"runtime":"movian-go","url":"http://127.0.0.1:42000"}}}`), 0600); err != nil {
@@ -47,11 +49,11 @@ func TestRuntimeArgumentErrors(t *testing.T) {
 		{"reload-extra", []string{"reload", private}, "Usage: mdev reload"},
 		{"log-extra", []string{"log", private}, "Usage: mdev log"},
 		{"watch-extra", []string{"watch", "--name", "d", private}, "Usage: mdev watch"},
-		{"stop-missing-selector", []string{"stop"}, "--name"},
-		{"stop-extra", []string{"stop", "--name", "d", private}, "Usage: mdev stop"},
-		{"stop-conflicting-selectors", []string{"stop", "--name", "d", "--socket", private}, "Usage: mdev stop"},
-		{"stop-relative-socket", []string{"stop", "--socket", private + "/control.json"}, "absolute"},
-		{"stop-misnamed-socket", []string{"stop", "--socket", filepath.Join(root, private)}, "control.json"},
+		{"stop-missing-selector", []string{"stop"}, stopUsage},
+		{"stop-extra", []string{"stop", "--name", "d", private}, stopUsage},
+		{"stop-conflicting-selectors", []string{"stop", "--name", "d", "--socket", private}, stopUsage},
+		{"stop-relative-socket", []string{"stop", "--socket", private + "/control.json"}, stopUsage},
+		{"stop-misnamed-socket", []string{"stop", "--socket", filepath.Join(root, private)}, stopUsage},
 		{"session-missing-name", []string{"session"}, "Usage: mdev session"},
 		{"session-extra", []string{"session", private}, "Usage: mdev session"},
 		{"session-conflicting-selectors", []string{"session", "--name", "d", "--socket", private}, "Usage: mdev session"},
@@ -67,11 +69,19 @@ func TestRuntimeArgumentErrors(t *testing.T) {
 		{"run-invalid-runtime", []string{"run", "--runtime", private}, "--runtime must be"},
 		{"run-runtime-without-selector", []string{"run", "--runtime", "c"}, "--runtime requires"},
 		{"run-runtime-conflict", []string{"run", "--runtime", "c", "--config", config, "--target", "tv", "--binary", filepath.Join(root, "unused")}, "--runtime conflicts"},
-		{"open-malformed-duration", []string{"open", "--timeout", private, "x:y"}, "invalid flag"},
-		{"props-malformed-depth", []string{"props", "--depth", private, "global/x"}, "invalid flag"},
-		{"watch-unknown-flag", []string{"watch", "--" + private}, "invalid flag"},
-		{"run-malformed-duration", []string{"run", "--ready-timeout", private}, "invalid flag"},
-		{"stop-missing-flag-value", []string{"stop", "--socket"}, "invalid flag"},
+		{"open-malformed-duration", []string{"open", "--timeout", private, "x:y"}, "mdev: invalid or missing value for --timeout; see mdev open --help\n"},
+		{"open-equals-duration", []string{"open", "--timeout=45", "x:y"}, "mdev: invalid or missing value for --timeout; see mdev open --help\n"},
+		{"open-quoted-value", []string{"open", "--timeout", private + " \" for flag -depth: \n" + unknown, "x:y"}, "mdev: invalid or missing value for --timeout; see mdev open --help\n"},
+		{"props-malformed-depth", []string{"props", "--depth", private, "global/x"}, "mdev: invalid or missing value for --depth; see mdev props --help\n"},
+		{"reload-malformed-bool", []string{"reload", "--js=" + private}, "mdev: invalid or missing value for --js; see mdev reload --help\n"},
+		{"watch-unknown-flag", []string{"watch", "--" + unknown + "=" + private}, "Usage: mdev watch [flags] (invalid flag or flag value; see --help)\n"},
+		{"watch-spoofed-flag", []string{"watch", "--" + unknown + " for flag -settle: " + private}, "Usage: mdev watch [flags] (invalid flag or flag value; see --help)\n"},
+		{"watch-invalid-syntax", []string{"watch", "---" + unknown}, "Usage: mdev watch [flags] (invalid flag or flag value; see --help)\n"},
+		{"watch-malformed-bool", []string{"watch", "--js=" + private}, "mdev: invalid or missing value for --js; see mdev watch --help\n"},
+		{"run-malformed-duration", []string{"run", "--ready-timeout", private}, "mdev: invalid or missing value for --ready-timeout; see mdev run --help\n"},
+		{"run-malformed-bool", []string{"run", "--wipe=" + private}, "mdev: invalid or missing value for --wipe; see mdev run --help\n"},
+		{"stop-missing-flag-value", []string{"stop", "--socket"}, "mdev: invalid or missing value for --socket; see mdev stop --help\n"},
+		{"session-missing-flag-value", []string{"session", "--name"}, "mdev: invalid or missing value for --name; see mdev session --help\n"},
 	}
 	// Keep the unsupported-platform behavior instead of expecting Unix
 	// argument parsing from the !unix implementation.
@@ -85,8 +95,12 @@ func TestRuntimeArgumentErrors(t *testing.T) {
 			var out, errs bytes.Buffer
 			rc := run(context.Background(), tc.args, strings.NewReader(""), &out, &errs)
 			diagnostic := errs.String()
-			if rc != 2 || out.Len() != 0 || !strings.Contains(diagnostic, want) ||
-				strings.Count(diagnostic, "\n") != 1 || strings.Contains(diagnostic, private) {
+			matches := strings.Contains(diagnostic, want)
+			if strings.HasSuffix(want, "\n") {
+				matches = diagnostic == want
+			}
+			if rc != 2 || out.Len() != 0 || !matches ||
+				strings.Count(diagnostic, "\n") != 1 || strings.Contains(diagnostic, private) || strings.Contains(diagnostic, unknown) {
 				t.Fatalf("rc=%d stdout=%q stderr=%q; want one safe diagnostic containing %q", rc, out.String(), diagnostic, want)
 			}
 		})

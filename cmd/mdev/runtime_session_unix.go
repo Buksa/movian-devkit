@@ -71,6 +71,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	f.SetOutput(errs)
 	if args[0] == "stop" || args[0] == "session" {
+		const stopUsage = "Usage: mdev stop (--name NAME | --socket /absolute/path/control.json) (no positional arguments)"
 		socket := f.String("socket", "", "control descriptor printed by mdev run")
 		name := f.String("name", "", "named session")
 		if e := parseRuntimeFlags(f, args[1:]); e != nil {
@@ -83,7 +84,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			if args[0] == "session" {
 				fmt.Fprintln(errs, "Usage: mdev session --name NAME (no positional arguments)")
 			} else {
-				fmt.Fprintln(errs, "Usage: mdev stop (--name NAME | --socket /absolute/path/control.json) (no positional arguments)")
+				fmt.Fprintln(errs, stopUsage)
 			}
 			return 2
 		}
@@ -111,7 +112,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 			return code
 		}
 		if !filepath.IsAbs(*socket) || filepath.Base(*socket) != "control.json" {
-			fmt.Fprintln(errs, "Usage: mdev stop --name NAME or --socket with an absolute path to control.json")
+			fmt.Fprintln(errs, stopUsage)
 			return 2
 		}
 		info, e := os.Stat(filepath.Dir(*socket))
