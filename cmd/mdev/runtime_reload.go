@@ -21,7 +21,9 @@ type runtimeReloadResult struct {
 }
 
 var runtimeCompileFailure = regexp.MustCompile(`Unable to compile (.+?) -- `)
-var runtimeViewFailure = regexp.MustCompile(`(?i)\bGLW\s+(?:\[ERROR\]:|\|E\|).*\b(?:View error|Error .+?:[0-9]+:)`)
+
+// Movian Go logs a view it cannot open without the file:line prefix of C.
+var runtimeViewFailure = regexp.MustCompile(`(?i)\bGLW\s+(?:\[ERROR\]:|\|E\|)(?:.*\b(?:View error|Error .+?:[0-9]+:)|\s*Unable to open ")`)
 
 func runtimeReloadPath(path string) string {
 	if strings.HasPrefix(path, "file://") {
