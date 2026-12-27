@@ -158,7 +158,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		// mdev cannot tell an attach from a start here, so an agent needs a
 		// private display for both.
-		display, err := playerDisplay("", allowDesktop, "")
+		display, err := playerDisplay("", allowDesktop, nil)
 		if err != nil {
 			return fail(err)
 		}

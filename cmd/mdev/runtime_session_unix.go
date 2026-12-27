@@ -204,8 +204,12 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		fmt.Fprintln(errs, "mdev: --display must name a local X11 display (e.g. :98)")
 		return 2
 	}
+	private := map[string]string{f.Arg(0): "START_URL"}
+	for _, spec := range specs {
+		private[spec] = "PLUGIN:GROUP:KEY=VALUE"
+	}
 	var e error
-	if *display, e = playerDisplay(*display, *allowDesktop, f.Arg(0)); e != nil {
+	if *display, e = playerDisplay(*display, *allowDesktop, private); e != nil {
 		return fail(e)
 	}
 	if explicitRuntime {

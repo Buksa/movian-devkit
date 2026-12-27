@@ -29,8 +29,8 @@ func agentVariable() string {
 // the environment alone. A player started by an agent gets only a display
 // served by a process named Xvfb: display numbers do not tell a desktop from
 // a private one. This stops accidents; it does not authenticate the server.
-// startURL is the caller's start URL, if any: the refusal must not print it.
-func playerDisplay(display string, allowDesktop bool, startURL string) (string, error) {
+// private maps argument values the refusal must not print to placeholders.
+func playerDisplay(display string, allowDesktop bool, private map[string]string) (string, error) {
 	agent := agentVariable()
 	if agent == "" || allowDesktop {
 		return display, nil
@@ -42,7 +42,7 @@ func playerDisplay(display string, allowDesktop bool, startURL string) (string, 
 		return display, nil
 	}
 	return "", errors.New("refusing to start a player on the desktop: " + agent +
-		" shows that an agent runs mdev, and no private Xvfb display is selected.\n" + privateDisplayHint(startURL))
+		" shows that an agent runs mdev, and no private Xvfb display is selected.\n" + privateDisplayHint(private))
 }
 
 func x11Socket(number int) string { return fmt.Sprintf("/tmp/.X11-unix/X%d", number) }
@@ -61,8 +61,9 @@ func x11NumberTaken(number int) bool {
 }
 
 // privateDisplayHint repeats this command line on another Xvfb display.
-// Like parseRuntimeFlags, it does not print plugin settings or the start URL.
-func privateDisplayHint(startURL string) string {
+// Private arguments are found by value: only the flag parser knows which
+// words are flags.
+func privateDisplayHint(private map[string]string) string {
 	const allow = "If the user asked for a window on their desktop, add --allow-desktop to the mdev command."
 	if runtime.GOOS != "linux" {
 		return "A private display can be verified only on Linux. " + allow
@@ -72,25 +73,24 @@ func privateDisplayHint(startURL string) string {
 		number++
 	}
 	display := fmt.Sprintf(":%d", number)
-	replace := map[string]string{"display": display, "plugin-setting": "PLUGIN:GROUP:KEY=VALUE"}
 	args, redacted := slices.Clone(os.Args), false
 	for i := 1; i < len(args) && args[i] != "--"; i++ {
-		name, _, inline := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(args[i], "-"), "-"), "=")
-		value, ok := replace[name]
-		if !ok || !strings.HasPrefix(args[i], "-") {
-			continue
+		switch flag, _, inline := strings.Cut(args[i], "="); {
+		case flag != "--display" && flag != "-display":
+		case inline:
+			args[i] = "--display=" + display
+		case i+1 < len(args):
+			i++
+			args[i] = display
 		}
-		redacted = redacted || name == "plugin-setting"
-		if inline {
-			args[i] = "--" + name + "=" + value
-		} else if i++; i < len(args) {
-			args[i] = value
-		}
-	}
-	if last := len(args) - 1; startURL != "" && args[last] == startURL {
-		args[last], redacted = "START_URL", true
 	}
 	for i, arg := range args {
+		flag, value, _ := strings.Cut(arg, "=")
+		if placeholder := private[arg]; arg != "" && placeholder != "" {
+			arg, redacted = placeholder, true
+		} else if placeholder := private[value]; value != "" && placeholder != "" {
+			arg, redacted = flag+"="+placeholder, true
+		}
 		args[i] = shellWord(arg)
 	}
 	hint := "Start a private display, then run the same command on it:\n" +

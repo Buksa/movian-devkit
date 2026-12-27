@@ -213,12 +213,12 @@ func TestAgentPlayerDisplay(t *testing.T) {
 }
 
 // hintCommand runs the printed command with the arguments' program replaced by printf.
-func hintCommand(t *testing.T, startURL string, args ...string) (display, output, hint string) {
+func hintCommand(t *testing.T, private map[string]string, args ...string) (display, output, hint string) {
 	t.Helper()
 	saved := os.Args
 	defer func() { os.Args = saved }()
 	os.Args = append([]string{"printf", "%s\\n"}, args...)
-	hint = privateDisplayHint(startURL)
+	hint = privateDisplayHint(private)
 	for _, line := range strings.Split(hint, "\n") {
 		if strings.HasPrefix(line, "  DISPLAY=:") {
 			display, _, _ = strings.Cut(strings.TrimPrefix(line, "  DISPLAY="), " ")
@@ -236,20 +236,21 @@ func hintCommand(t *testing.T, startURL string, args ...string) (display, output
 }
 
 func TestPrivateDisplayHint(t *testing.T) {
-	display, got, _ := hintCommand(t, "", "run", "--display", ":0", "it's a $(false)", "--display=:0", "--", "--display", ":0")
+	display, got, _ := hintCommand(t, nil, "run", "--display", ":0", "it's a $(false)", "--display=:0", "--", "--display", ":0")
 	if want := "run\n--display\n" + display + "\nit's a $(false)\n--display=" + display + "\n--\n--display\n:0\n"; got != want || display == ":0" {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 
 	const secret = "https://user:token@example.invalid/?key=1"
-	_, got, hint := hintCommand(t, secret, "run", "--plugin-setting", "p:g:password=hidden", "-plugin-setting=p:g:password=hidden", "--name", "dev", secret)
-	if want := "run\n--plugin-setting\nPLUGIN:GROUP:KEY=VALUE\n--plugin-setting=PLUGIN:GROUP:KEY=VALUE\n--name\ndev\nSTART_URL\n"; got != want {
+	private := map[string]string{secret: "START_URL", "p:g:password=hidden": "PLUGIN:GROUP:KEY=VALUE", "": "START_URL"}
+	_, got, hint := hintCommand(t, private, "run", "--plugin-setting", "p:g:password=hidden", "-plugin-setting=p:g:password=hidden", "--name", "dev", secret)
+	if want := "run\n--plugin-setting\nPLUGIN:GROUP:KEY=VALUE\n-plugin-setting=PLUGIN:GROUP:KEY=VALUE\n--name\ndev\nSTART_URL\n"; got != want {
 		t.Errorf("got %q\nwant %q", got, want)
 	}
 	if strings.Contains(hint, "hidden") || strings.Contains(hint, "token") || !strings.Contains(hint, "First fill in") {
 		t.Errorf("private arguments: %s", hint)
 	}
-	if _, _, hint := hintCommand(t, "", "run", "--name", "dev"); strings.Contains(hint, "fill in") {
+	if _, _, hint := hintCommand(t, nil, "run", "--name", "dev"); strings.Contains(hint, "fill in") {
 		t.Errorf("nothing to fill in: %s", hint)
 	}
 
@@ -259,7 +260,7 @@ func TestPrivateDisplayHint(t *testing.T) {
 		t.Skip("the suggested display was taken meanwhile:", err)
 	}
 	defer l.Close()
-	if next, _, _ := hintCommand(t, "", "run"); next == display {
+	if next, _, _ := hintCommand(t, nil, "run"); next == display {
 		t.Errorf("%s has a socket and was suggested again", display)
 	}
 }
@@ -276,13 +277,27 @@ func TestServedByXvfbDisplayForms(t *testing.T) {
 	}
 }
 
-// The start URL and plugin settings of a refused run stay out of its output.
+// The start URL and plugin settings of a refused run stay out of its output,
+// also when a flag's value looks like another flag or like "--".
 func TestRefusedRunHidesPrivateArguments(t *testing.T) {
 	mdev := buildTestMdev(t)
 	t.Setenv("DISPLAY", fakeDesktop(t))
 	t.Setenv("AI_AGENT", "fixture")
-	out, err := execNamedFixture(t, mdev, "run", "--name", "hidden-args", "--plugin-setting", "p:g:k=private-setting", "https://example.invalid/private-url")
-	if err == nil || strings.Contains(string(out), "private-") || !strings.Contains(string(out), " run --name hidden-args --plugin-setting PLUGIN:GROUP:KEY=VALUE START_URL\n") {
-		t.Fatalf("%v %s", err, out)
+	const setting, url, hidden = "p:g:k=private-setting", "https://example.invalid/private-url", "PLUGIN:GROUP:KEY=VALUE"
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--name", "x", "--plugin-setting", setting, url}, "--name x --plugin-setting " + hidden + " START_URL"},
+		{[]string{"--binary", "--plugin-setting", "--plugin-setting", setting, url}, "--binary --plugin-setting --plugin-setting " + hidden + " START_URL"},
+		{[]string{"--binary", "--", "--plugin-setting=" + setting, url}, "--binary -- --plugin-setting=" + hidden + " START_URL"},
+		// Here the --display rewrite hits a flag name; only the secrecy matters.
+		{[]string{"--binary", "--display", "--plugin-setting", setting, "--", url}, ""},
+	} {
+		out, err := execNamedFixture(t, mdev, append([]string{"run"}, tc.args...)...)
+		if err == nil || strings.Contains(string(out), "private-") || !strings.Contains(string(out), "\n  DISPLAY=:") ||
+			(tc.want != "" && !strings.Contains(string(out), " run "+tc.want+"\n")) {
+			t.Errorf("%q: %v %s", tc.args, err, out)
+		}
 	}
 }
