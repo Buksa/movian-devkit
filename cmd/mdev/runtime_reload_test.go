@@ -233,3 +233,42 @@ func TestReloadStopsEarlyAndKeepsCompileErrorPrecedence(t *testing.T) {
 		t.Fatalf("rc=%d elapsed=%s %s %s", rc, time.Since(start), &out, &errs)
 	}
 }
+
+// Lines recorded from Movian Go 8.4.6 and C M7, with shortened paths; the
+// "synthetic" rows follow the engines' log formats but were not recorded.
+func TestReloadUIViewOpenFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, line string
+		fail       bool
+	}{
+		{"go missing view", `2026/12/26 22:28:36 GLW             [ERROR]: Unable to open "file:///w/p/views/top.view" -- open /w/p/views/top.view: no such file or directory`, true},
+		{"go missing include", `2026/12/26 22:28:43 GLW             [ERROR]: View error in file:///w/p/views/inc.view:1: Unable to open "file:///w/p/views/part.view" -- open /w/p/views/part.view: no such file or directory`, true},
+		{"c missing view", `22:27:46.007: GLW             [ERROR]: Error file:///w/p/views/top.view:0: Unable to open "file:///w/p/views/top.view" -- No such file or directory`, true},
+		{"c missing include", `22:27:52.443: GLW             [ERROR]: Error file:///w/p/views/inc.view:1: Unable to open "file:///w/p/views/part.view" -- No such file or directory`, true},
+		{"go missing view inside an archive", `2026/12/26 22:30:09 GLW             [ERROR]: Unable to open "zip:///w/other.zip/views/gone.view" -- Entry not found in archive`, true},
+		{"c missing view inside an archive", `22:30:09.125: GLW             [ERROR]: Error zip:///w/other.zip/views/gone.view:0: Unable to open "zip:///w/other.zip/views/gone.view" -- Entry not found in archive`, true},
+		{"synthetic missing image", `22:30:09.125: GLW             [ERROR]: Unable to load image file:///w/p/views/gone.png -- No such file or directory`, false},
+		{"synthetic other subsystem", `22:30:09.125: plugins         [ERROR]: Unable to open "/w/p.zip" -- No such file or directory`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := filepath.Join(t.TempDir(), "runtime.log")
+			if err := os.WriteFile(log, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if err := os.WriteFile(log, []byte(tc.line+"\n"), 0600); err != nil {
+					t.Error(err)
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer s.Close()
+			c := newClient()
+			defer c.CloseIdleConnections()
+			var out, errs bytes.Buffer
+			rc := runtimeReload(context.Background(), c, target{URL: s.URL}, log, "ReloadUI", nil, 10*time.Millisecond, &out, &errs)
+			if (rc != 0) != tc.fail || tc.fail && !strings.Contains(out.String(), ".view") {
+				t.Fatalf("exit %d, want failure %v: %s %s", rc, tc.fail, &out, &errs)
+			}
+		})
+	}
+}
