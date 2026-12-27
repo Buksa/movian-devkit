@@ -1591,3 +1591,15 @@ Go 1.23.12 on Linux amd64: `go vet ./...`,
 `go build ./cmd/mdev` passed. The packaging gate builds Linux amd64,
 Darwin arm64, Windows amd64 and FreeBSD amd64. Tests use fixtures; no
 actual Movian runtime or window was started.
+
+## Changes (0.2.0-dev.29)
+
+- When an agent runs `mdev`, a player starts only on a display served by
+  a process named `Xvfb`; otherwise `mdev` refuses before launch and
+  prints a private-display command. `--allow-desktop` lifts the check.
+  `legacy` is refused the same way. See README, "Agents and the
+  desktop" (#1).
+- A forced X11 display also drops `WAYLAND_SOCKET` and sets
+  `GDK_BACKEND=x11` (#1).
+- `reload`, `watch` and the smoke reload step fail when Movian Go cannot
+  open a view file. Before, they reported success (#2).
