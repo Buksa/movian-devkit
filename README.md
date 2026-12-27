@@ -74,7 +74,7 @@ On Windows, start the runtime separately and use an
 | `legacy --config FILE --target NAME -- ARGS...` | Runs your explicitly configured executable with untouched arguments and standard streams. Runs in your current directory. |
 | `--version` | Prints the DevKit version. |
 
-Most successful native commands emit a JSON value on stdout; offline checks emit one result per file. Errors go to stderr; exit code 2 is usage/configuration, 1 is a failed operation, and 0 is success. Legacy preserves the delegated program's normal exit code and emits no wrapper output on normal execution, except the [desktop notice](#agents-and-the-desktop) for agents. On terminal Ctrl+C, the wrapper waits for the child to handle the interrupt and finish its own cleanup. If the child instead exits due to a signal (or the Windows Ctrl+C exit status), the wrapper exits with 130. The delegated program keeps its own dependencies and side effects.
+Most successful native commands emit a JSON value on stdout; offline checks emit one result per file. Errors go to stderr; exit code 2 is usage/configuration, 1 is a failed operation, and 0 is success. Legacy preserves the delegated program's normal exit code and emits no wrapper output on normal execution. On terminal Ctrl+C, the wrapper waits for the child to handle the interrupt and finish its own cleanup. If the child instead exits due to a signal (or the Windows Ctrl+C exit status), the wrapper exits with 130. The delegated program keeps its own dependencies and side effects.
 
 ## Offline checks
 
@@ -334,10 +334,10 @@ For an already-running Xvfb, select its display explicitly, for example
 `mdev run --name dev --display :191 -p .`. Named smoke auto-start also
 accepts `--display :191`. These launches set the child's `DISPLAY`,
 remove inherited `WAYLAND_DISPLAY` and `WAYLAND_SOCKET`, and set
-`GLFW_PLATFORM=x11`. Config does not select a display, and DevKit does
-not start Xvfb. Without the flag, a person's display environment is
-inherited unchanged; [agents](#agents-and-the-desktop) need a private one. Smoke will
-not change the display of an existing session; preview attaches to its
+`GLFW_PLATFORM=x11` and `GDK_BACKEND=x11`. Config does not select a
+display, and DevKit does not start Xvfb. Without the flag, a person's
+display environment is inherited unchanged;
+[agents](#agents-and-the-desktop) need a private one. Smoke will not change the display of an existing session; preview attaches to its
 named session and uses that session's display. Headless X11 runs do not
 exercise Movian Go's Wayland-only paths.
 
@@ -357,25 +357,32 @@ A coding agent's shell usually inherits the user's `DISPLAY` and
 auto-start, `gdb capture` and `gdb scenario` start a player only on a local
 display served by a process named `Xvfb`, given with `--display :N` or
 inherited in `DISPLAY`. An inherited one is then used as if `--display` had
-named it. Anything else, including `--display :0`, is refused before a
-process starts; the error prints an Xvfb command and the same `mdev` command
-on that display. Start Xvfb separately and stop it by its PID:
-`xvfb-run mdev run --name ...` ends Xvfb as soon as the named session
+named it. Anything else, including `--display :0` on a desktop, is refused
+before a process starts; the error prints an Xvfb command and the same `mdev`
+command on that display. Values of `--plugin-setting` and the start URL are
+replaced by placeholders to fill in. Start Xvfb separately and stop it by its
+PID: `xvfb-run mdev run --name ...` ends Xvfb as soon as the named session
 detaches.
+
+The check prevents accidents. It looks only at the server's process name, so
+it does not protect against another program called `Xvfb`, or against an Xvfb
+that someone is viewing remotely or another session owns.
 
 An agent is recognised by any of `AI_AGENT`, `CLAUDECODE`,
 `CODEX_THREAD_ID` or `ORCA_STRUCTURED_SESSION` in the environment. Without
 them nothing changes, so an agent whose tool drops these variables is not
 recognised, and a person working inside an agent's shell is treated as the
-agent. Commands on a running session are never refused.
+agent. Commands on a running session are not refused.
 
 `--allow-desktop` lifts the check for one command: use it when the user
 asked for a window on their desktop, or when the private X server is not
 Xvfb or runs in another PID namespace. Xvfb can be verified only on Linux;
-on other systems an agent always needs the flag. `mdev` cannot know what a
-`legacy` executable does, so an agent's `legacy` child is not refused: it
-runs without a desktop display and `mdev` says so on stderr
-(`mdev legacy --allow-desktop ...` keeps the environment).
+on other systems an agent always needs the flag.
+
+`legacy` is refused in the same way, even for a command that only attaches,
+because `mdev` cannot tell the two apart. It has no `--display`: put the
+private display in `DISPLAY`. A legacy executable that picks its own display
+is outside `mdev`'s control.
 
 #### Smoke scenarios
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -11,12 +12,16 @@ import (
 
 // servedByXvfb asks the kernel which process listens on a local display.
 func servedByXvfb(display string) bool {
-	number, local := strings.CutPrefix(display, ":")
+	text, local := strings.CutPrefix(display, ":")
 	if !local {
 		return false // TCP has no peer credentials
 	}
-	number, _, _ = strings.Cut(number, ".")
-	path := "/tmp/.X11-unix/X" + number
+	text, _, _ = strings.Cut(text, ".")
+	number, err := strconv.Atoi(text) // :099 is display 99
+	if err != nil {
+		return false
+	}
+	path := x11Socket(number)
 	for _, address := range []string{"@" + path, path} {
 		conn, err := net.DialTimeout("unix", address, time.Second)
 		if err != nil {

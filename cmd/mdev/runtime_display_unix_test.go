@@ -12,25 +12,38 @@ import (
 	"time"
 )
 
-const runtimeFixtureDisplayReport = `printf '%s\n' "${DISPLAY-unset}" "${WAYLAND_DISPLAY-unset}" "${GLFW_PLATFORM-unset}" >"$MDEV_TEST_DISPLAY_REPORT"
+const runtimeFixtureDisplayReport = `printf '%s\n' "${DISPLAY-unset}" "${WAYLAND_DISPLAY-unset}" "${WAYLAND_SOCKET-unset}" "${GLFW_PLATFORM-unset}" "${GDK_BACKEND-unset}" >"$MDEV_TEST_DISPLAY_REPORT"
 `
+
+// What the report shows for a player forced onto an X11 display.
+func isolatedDisplay(display string) string { return display + "\nunset\nunset\nx11\nx11\n" }
+
+// setAmbientDisplay is a desktop environment; it returns its report.
+func setAmbientDisplay(t *testing.T, display string) string {
+	t.Helper()
+	for key, value := range map[string]string{
+		"DISPLAY": display, "WAYLAND_DISPLAY": "wayland-fixture", "WAYLAND_SOCKET": "99",
+		"GLFW_PLATFORM": "wayland", "GDK_BACKEND": "wayland",
+	} {
+		t.Setenv(key, value)
+	}
+	return display + "\nwayland-fixture\n99\nwayland\nwayland\n"
+}
 
 func TestRuntimeExplicitDisplayEnvironment(t *testing.T) {
 	dir := t.TempDir()
 	binary, report := filepath.Join(dir, "fixture"), filepath.Join(dir, "env")
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("MDEV_TEST_DISPLAY_REPORT", report)
-	t.Setenv("DISPLAY", ":0")
-	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
-	t.Setenv("GLFW_PLATFORM", "wayland")
+	ambient := setAmbientDisplay(t, ":0")
 	if err := os.WriteFile(binary, []byte("#!/bin/sh\n"+runtimeFixtureDisplayReport), 0700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name, display, want string
 	}{
-		{"explicit", ":191", ":191\nunset\nx11\n"},
-		{"ambient", "", ":0\nwayland-0\nwayland\n"},
+		{"explicit", ":191", isolatedDisplay(":191")},
+		{"ambient", "", ambient},
 		{"remote-rejected", "remote:10", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -66,9 +79,7 @@ func TestSmokeNamedAutoStartExplicitDisplay(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", root)
 	t.Setenv("MOVIAN_CORE", "")
 	t.Setenv("MOVIAN_SMOKES_PATH", "")
-	t.Setenv("DISPLAY", ":0")
-	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
-	t.Setenv("GLFW_PLATFORM", "wayland")
+	setAmbientDisplay(t, ":0")
 	report := filepath.Join(root, "env")
 	t.Setenv("MDEV_TEST_DISPLAY_REPORT", report)
 	self, err := os.Executable()
@@ -99,7 +110,7 @@ func TestSmokeNamedAutoStartExplicitDisplay(t *testing.T) {
 		t.Fatalf("smoke: %v %s", err, out)
 	}
 	got, err := os.ReadFile(report)
-	if err != nil || string(got) != ":191\nunset\nx11\n" {
+	if err != nil || string(got) != isolatedDisplay(":191") {
 		t.Fatalf("named child env: %q, %v", got, err)
 	}
 }

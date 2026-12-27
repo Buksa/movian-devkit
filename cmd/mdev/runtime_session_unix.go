@@ -205,7 +205,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 		return 2
 	}
 	var e error
-	if *display, e = playerDisplay(*display, *allowDesktop); e != nil {
+	if *display, e = playerDisplay(*display, *allowDesktop, f.Arg(0)); e != nil {
 		return fail(e)
 	}
 	if explicitRuntime {

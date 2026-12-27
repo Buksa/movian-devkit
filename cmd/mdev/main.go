@@ -101,7 +101,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	timeout := 5 * time.Second
 	unverified, allowDesktop := false, false
 	if cmd == "legacy" {
-		fs.BoolVar(&allowDesktop, "allow-desktop", false, "let an agent's legacy executable open windows on the desktop")
+		fs.BoolVar(&allowDesktop, "allow-desktop", false, "let an agent run the legacy executable on the desktop")
 	}
 	if cmd == "probe" || cmd == "prop" {
 		fs.DurationVar(&timeout, "timeout", timeout, "total HTTP operation deadline (maximum 30s)")
@@ -156,6 +156,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return usageError(errors.New("legacy_executable points to this mdev"))
 			}
 		}
+		// mdev cannot tell an attach from a start here, so an agent needs a
+		// private display for both.
+		display, err := playerDisplay("", allowDesktop, "")
+		if err != nil {
+			return fail(err)
+		}
 		// Pass the original spelling so a shim that uses argv[0] for its
 		// own location can retain its normal behavior.
 		// A terminal interrupt is delivered to the child as well. Do not
@@ -163,13 +169,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		// the delegated executable is responsible for its own cleanup.
 		p := exec.Command(t.LegacyExecutable, delegateArgs...)
 		p.Stdin, p.Stdout, p.Stderr = stdin, stdout, stderr
-		// mdev cannot tell an attach from a start here, so it takes the
-		// desktop away instead of refusing the command.
-		if agentVariable() != "" && !allowDesktop {
-			display, err := playerDisplay("", false)
-			if err != nil {
-				fmt.Fprintln(stderr, "mdev: an agent runs mdev, so the legacy executable gets no desktop display. If it starts a player:\n"+privateDisplayHint())
-			}
+		if display != "" {
 			p.Env = runtimeX11Environment(p.Environ(), display)
 		}
 		if err := p.Run(); err != nil {

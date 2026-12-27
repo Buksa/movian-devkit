@@ -113,13 +113,8 @@ func TestAgentPlayerDisplay(t *testing.T) {
 	lspTestFile(t, filepath.Join(root, "guard.json"), `{"name":"guard","describe":"fixture","needs":{"plugin":null,"binary":"fixture"},"steps":[{"do":"assert_prop","path":"global/navigators/current/currentpage/model/type","equals":"home"}]}`, 0600)
 
 	desktop, private := fakeDesktop(t), fakeXvfb(t)
-	t.Setenv("DISPLAY", desktop)
-	t.Setenv("WAYLAND_DISPLAY", "wayland-fixture")
-	t.Setenv("WAYLAND_SOCKET", "99")
-	t.Setenv("GLFW_PLATFORM", "wayland")
+	ambient, isolated := setAmbientDisplay(t, desktop), isolatedDisplay(private)
 	t.Setenv("AI_AGENT", "fixture")
-	isolated := private + "\nunset\nx11\n"
-	ambient := desktop + "\nwayland-fixture\nwayland\n"
 
 	start := func(t *testing.T, name string, args ...string) (string, string, error) {
 		t.Helper()
@@ -177,15 +172,25 @@ func TestAgentPlayerDisplay(t *testing.T) {
 		})
 	}
 
-	// mdev cannot know what a legacy executable does: it runs without the desktop.
-	legacy := []string{"legacy", "--config", config, "--target", "old", "--", "run"}
+	// mdev cannot know what a legacy executable does, and never changes its arguments.
+	legacy := []string{"legacy", "--config", config, "--target", "old", "--", "run", "--display", ":0", "--plugin-setting", "a:b:c=d"}
 	env, out, err := start(t, "legacy", legacy...)
-	if err != nil || env != "\nunset\nx11\n" || !strings.Contains(out, "gets no desktop display") {
-		t.Fatalf("legacy: env=%q err=%v %s", env, err, out)
+	if err == nil || env != "" || !strings.Contains(out, "refusing to start a player on the desktop: AI_AGENT") ||
+		!strings.Contains(out, " -- run --display :0 --plugin-setting a:b:c=d\n") {
+		t.Fatalf("legacy not refused: env=%q err=%v %s", env, err, out)
 	}
 	if env, out, err := start(t, "legacy", append([]string{"legacy", "--allow-desktop"}, legacy[1:]...)...); err != nil || env != ambient {
 		t.Fatalf("legacy allowed: env=%q err=%v %s", env, err, out)
 	}
+	for _, tc := range []struct{ agent, display, want string }{{"fixture", private, isolated}, {"", desktop, ambient}} {
+		t.Setenv("AI_AGENT", tc.agent)
+		t.Setenv("DISPLAY", tc.display)
+		if env, out, err := start(t, "legacy", legacy...); err != nil || env != tc.want || out != "" {
+			t.Fatalf("legacy agent=%q: env=%q err=%v %s", tc.agent, env, err, out)
+		}
+	}
+	t.Setenv("AI_AGENT", "fixture")
+	t.Setenv("DISPLAY", desktop)
 
 	// A running session is used as it is, on whatever display it has.
 	t.Cleanup(func() {
@@ -207,23 +212,77 @@ func TestAgentPlayerDisplay(t *testing.T) {
 	}
 }
 
-// The printed command must work as it is, whatever the arguments contain.
-func TestPrivateDisplayHintKeepsArguments(t *testing.T) {
+// hintCommand runs the printed command with the arguments' program replaced by printf.
+func hintCommand(t *testing.T, startURL string, args ...string) (display, output, hint string) {
+	t.Helper()
 	saved := os.Args
-	t.Cleanup(func() { os.Args = saved })
-	os.Args = []string{"printf", "%s\\n", "run", "--display", ":0", "it's a $(false)", "--display=:0", "page:home"}
-	line := ""
-	for _, l := range strings.Split(privateDisplayHint(), "\n") {
-		if strings.HasPrefix(l, "  DISPLAY=:") {
-			line = l
+	defer func() { os.Args = saved }()
+	os.Args = append([]string{"printf", "%s\\n"}, args...)
+	hint = privateDisplayHint(startURL)
+	for _, line := range strings.Split(hint, "\n") {
+		if strings.HasPrefix(line, "  DISPLAY=:") {
+			display, _, _ = strings.Cut(strings.TrimPrefix(line, "  DISPLAY="), " ")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, "sh", "-c", line).Output()
+			if err != nil {
+				t.Fatalf("%v: %s", err, line)
+			}
+			return display, string(out), hint
 		}
 	}
-	display, _, _ := strings.Cut(strings.TrimPrefix(line, "  DISPLAY="), " ")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "sh", "-c", line).Output()
-	want := "run\n--display\n" + display + "\nit's a $(false)\n--display=" + display + "\npage:home\n"
-	if err != nil || display == ":0" || string(out) != want {
-		t.Fatalf("%v\n%s\ngot %q\nwant %q", err, line, out, want)
+	t.Fatalf("no command: %s", hint)
+	return
+}
+
+func TestPrivateDisplayHint(t *testing.T) {
+	display, got, _ := hintCommand(t, "", "run", "--display", ":0", "it's a $(false)", "--display=:0", "--", "--display", ":0")
+	if want := "run\n--display\n" + display + "\nit's a $(false)\n--display=" + display + "\n--\n--display\n:0\n"; got != want || display == ":0" {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+
+	const secret = "https://user:token@example.invalid/?key=1"
+	_, got, hint := hintCommand(t, secret, "run", "--plugin-setting", "p:g:password=hidden", "-plugin-setting=p:g:password=hidden", "--name", "dev", secret)
+	if want := "run\n--plugin-setting\nPLUGIN:GROUP:KEY=VALUE\n--plugin-setting=PLUGIN:GROUP:KEY=VALUE\n--name\ndev\nSTART_URL\n"; got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+	if strings.Contains(hint, "hidden") || strings.Contains(hint, "token") || !strings.Contains(hint, "First fill in") {
+		t.Errorf("private arguments: %s", hint)
+	}
+	if _, _, hint := hintCommand(t, "", "run", "--name", "dev"); strings.Contains(hint, "fill in") {
+		t.Errorf("nothing to fill in: %s", hint)
+	}
+
+	// A display that has a socket but no lock file is taken.
+	l, err := net.Listen("unix", "@/tmp/.X11-unix/X"+display[1:])
+	if err != nil {
+		t.Skip("the suggested display was taken meanwhile:", err)
+	}
+	defer l.Close()
+	if next, _, _ := hintCommand(t, "", "run"); next == display {
+		t.Errorf("%s has a socket and was suggested again", display)
+	}
+}
+
+func TestServedByXvfbDisplayForms(t *testing.T) {
+	private, desktop := fakeXvfb(t), fakeDesktop(t)
+	for display, want := range map[string]bool{
+		private: true, private + ".0": true, ":0" + private[1:]: true, ":00" + private[1:] + ".0": true,
+		desktop: false, ":0" + desktop[1:]: false, "127.0.0.1" + private: false, ":": false,
+	} {
+		if got := servedByXvfb(display); got != want {
+			t.Errorf("%s: %v, want %v", display, got, want)
+		}
+	}
+}
+
+// The start URL and plugin settings of a refused run stay out of its output.
+func TestRefusedRunHidesPrivateArguments(t *testing.T) {
+	mdev := buildTestMdev(t)
+	t.Setenv("DISPLAY", fakeDesktop(t))
+	t.Setenv("AI_AGENT", "fixture")
+	out, err := execNamedFixture(t, mdev, "run", "--name", "hidden-args", "--plugin-setting", "p:g:k=private-setting", "https://example.invalid/private-url")
+	if err == nil || strings.Contains(string(out), "private-") || !strings.Contains(string(out), " run --name hidden-args --plugin-setting PLUGIN:GROUP:KEY=VALUE START_URL\n") {
+		t.Fatalf("%v %s", err, out)
 	}
 }

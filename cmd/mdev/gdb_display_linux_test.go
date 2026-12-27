@@ -15,29 +15,34 @@ import (
 func TestGDBOwnedDisplayEnvironment(t *testing.T) {
 	for _, command := range []string{"capture", "s3", "s4"} {
 		t.Run(command, func(t *testing.T) {
-			for _, mode := range []string{"explicit", "ambient", "agent", "allowed"} {
+			for _, mode := range []string{"explicit", "ambient", "agent", "allowed", "agent-explicit", "agent-inherited"} {
 				explicit := mode == "explicit"
-				want := ":0\nwayland-0\nwayland\n"
-				if explicit {
-					want = ":194\nunset\nx11\n"
-				}
 				t.Run(mode, func(t *testing.T) {
 					ctx, core, binary, debugger := makeCollectorSupervisorFixture(t, "display")
-					t.Setenv("DISPLAY", ":0")
-					if mode == "agent" {
-						t.Setenv("DISPLAY", fakeDesktop(t))
+					want := setAmbientDisplay(t, ":0")
+					if explicit {
+						want = isolatedDisplay(":194")
 					}
-					if mode == "agent" || mode == "allowed" {
+					if mode != "explicit" && mode != "ambient" {
 						t.Setenv("AI_AGENT", "fixture")
 					}
-					t.Setenv("WAYLAND_DISPLAY", "wayland-0")
-					t.Setenv("GLFW_PLATFORM", "wayland")
+					private := ""
+					switch mode {
+					case "agent":
+						t.Setenv("DISPLAY", fakeDesktop(t))
+					case "agent-explicit", "agent-inherited":
+						private = fakeXvfb(t)
+						want = isolatedDisplay(private)
+					}
+					if mode == "agent-inherited" {
+						t.Setenv("DISPLAY", private)
+					}
 					script, err := os.ReadFile(binary)
 					if err != nil {
 						t.Fatal(err)
 					}
-					snapshot := "printf '%s\\n' \"$DISPLAY\" \"${WAYLAND_DISPLAY-unset}\" \"$GLFW_PLATFORM\" > \"$MDEV_COLLECTOR_FIXTURE/child-display\"\n"
-					lspTestFile(t, binary, strings.Replace(string(script), "#!/bin/sh\n", "#!/bin/sh\n"+snapshot, 1), 0700)
+					t.Setenv("MDEV_TEST_DISPLAY_REPORT", filepath.Join(os.Getenv("MDEV_COLLECTOR_FIXTURE"), "child-display"))
+					lspTestFile(t, binary, strings.Replace(string(script), "#!/bin/sh\n", "#!/bin/sh\n"+runtimeFixtureDisplayReport, 1), 0700)
 
 					args := []string{"capture"}
 					if command != "capture" {
@@ -72,8 +77,11 @@ func TestGDBOwnedDisplayEnvironment(t *testing.T) {
 						}
 						args = append(args, "--display", ":194")
 					}
-					if mode == "allowed" {
+					switch mode {
+					case "allowed":
 						args = append(args, "--allow-desktop")
+					case "agent-explicit":
+						args = append(args, "--display", private)
 					}
 					t.Cleanup(func() {
 						if live, _ := smokeNamedLive("display-test"); live {
