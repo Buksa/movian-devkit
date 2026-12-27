@@ -333,11 +333,11 @@ does not change where either runtime loads its language resources.
 For an already-running Xvfb, select its display explicitly, for example
 `mdev run --name dev --display :191 -p .`. Named smoke auto-start also
 accepts `--display :191`. These launches set the child's `DISPLAY`,
-remove inherited `WAYLAND_DISPLAY`, and set `GLFW_PLATFORM=x11`.
-Only an explicit `--display` selects a display: config does not select
-one, and DevKit does not start or auto-select Xvfb for these launches.
-Without the flag, the display environment is inherited unchanged. Smoke will
-not change the display of an existing session; preview attaches to its
+remove inherited `WAYLAND_DISPLAY` and `WAYLAND_SOCKET`, and set
+`GLFW_PLATFORM=x11` and `GDK_BACKEND=x11`. Config does not select a
+display, and DevKit does not start Xvfb. Without the flag, a person's
+display environment is inherited unchanged;
+[agents](#agents-and-the-desktop) need a private one. Smoke will not change the display of an existing session; preview attaches to its
 named session and uses that session's display. Headless X11 runs do not
 exercise Movian Go's Wayland-only paths.
 
@@ -349,6 +349,40 @@ paths, are used with `--name`. With no `--out`, a named shot saves a
 timestamped local image under the session directory; `--if-changed`
 uses a stable filename there. Smoke still requires `--allow-ui-actions`
 for scenarios that drive the UI.
+
+### Agents and the desktop
+
+A coding agent's shell usually inherits the user's `DISPLAY` and
+`WAYLAND_DISPLAY`. When an agent runs `mdev`, `run`, `smoke run`
+auto-start, `gdb capture` and `gdb scenario` start a player only on a local
+display served by a process named `Xvfb`, given with `--display :N` or
+inherited in `DISPLAY`. An inherited one is then used as if `--display` had
+named it. Anything else, including `--display :0` on a desktop, is refused
+before a process starts; the error prints an Xvfb command and the same `mdev`
+command on that display. Values of `--plugin-setting` and the start URL are
+replaced by placeholders to fill in. Start Xvfb separately and stop it by its
+PID: `xvfb-run mdev run --name ...` ends Xvfb as soon as the named session
+detaches.
+
+The check prevents accidents. It looks only at the server's process name, so
+it does not protect against another program called `Xvfb`, or against an Xvfb
+that someone is viewing remotely or another session owns.
+
+An agent is recognised by any of `AI_AGENT`, `CLAUDECODE`,
+`CODEX_THREAD_ID` or `ORCA_STRUCTURED_SESSION` in the environment. Without
+them nothing changes, so an agent whose tool drops these variables is not
+recognised, and a person working inside an agent's shell is treated as the
+agent. Commands on a running session are not refused.
+
+`--allow-desktop` lifts the check for one command: use it when the user
+asked for a window on their desktop, or when the private X server is not
+Xvfb or runs in another PID namespace. Xvfb can be verified only on Linux;
+on other systems an agent always needs the flag.
+
+`legacy` is refused in the same way, even for a command that only attaches,
+because `mdev` cannot tell the two apart. It has no `--display`: put the
+private display in `DISPLAY`. A legacy executable that picks its own display
+is outside `mdev`'s control.
 
 #### Smoke scenarios
 

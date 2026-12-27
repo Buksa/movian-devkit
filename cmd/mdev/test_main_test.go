@@ -29,6 +29,7 @@ func isMdevFixtureProcess() bool {
 			"-test.run=^TestDev5NamedFixture$",
 			"-test.run=^TestNamedPortFixtureProcess$",
 			"-test.run=^TestLegacySignalShim$",
+			"-test.run=^TestXvfbFixture$",
 			"-test.run=^TestNamedHandshakeDiagnosticFixture$":
 			return true
 		case "--":
@@ -128,11 +129,12 @@ func isolateMdevTests(root string) error {
 			return err
 		}
 	}
-	for _, key := range []string{
+	// The suite itself is often run by an agent.
+	for _, key := range append([]string{
 		"MOVIAN_CORE", "MOVIAN_DEVKIT", "MOVIAN_SDK_CONFIG", "MOVIAN_SDK_ROOT",
 		"MOVIAN_TYPES_PATH", "MOVIAN_SMOKES_PATH", "MOVIAN_VIEWDOC_PATH",
 		"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE", "XAUTHORITY", "GLFW_PLATFORM", testFixtureMarker,
-	} {
+	}, agentVariables...) {
 		if err := os.Unsetenv(key); err != nil {
 			return err
 		}

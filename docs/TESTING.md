@@ -7,6 +7,12 @@ is the minimum required version (Go 1.23), checked in the local build
 and test gates. There is no GitHub Actions workflow; the disabled workflow
 was removed in `936fbb2`.
 
+The suite clears the variables that identify an agent, so its result does not
+depend on who runs it. `TestAgentPlayerDisplay` and
+`TestGDBOwnedDisplayEnvironment` start a fixture player on every launch path
+and check that an agent cannot put it on a desktop display. A socket owned by
+the test stands in for the desktop; no real display is used.
+
 ## 0.1.1 regression checks
 
 - A Linux test starts the real CLI and sends SIGINT to its foreground

@@ -1002,8 +1002,9 @@ not verify exit signal telemetry or display isolation.
   still isolate their environment and clean up direct children, without the
   Linux procfs audit.
 - `run --display :N` and smoke's named auto-launch use that local X11
-  display, remove ambient `WAYLAND_DISPLAY`, and set
-  `GLFW_PLATFORM=x11`. No selector leaves the environment alone.
+  display, remove ambient `WAYLAND_DISPLAY` and `WAYLAND_SOCKET`, and set
+  `GLFW_PLATFORM=x11` and `GDK_BACKEND=x11`. No selector leaves a person's environment alone;
+  an agent needs a private Xvfb or `--allow-desktop` (see the README).
   Preview only attaches to the existing named session. These headless
   runs do not cover Wayland-only Movian Go paths.
 - The pinned C core's Linux trap handler registers SIGABRT and exits with

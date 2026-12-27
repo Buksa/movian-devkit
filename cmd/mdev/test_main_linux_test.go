@@ -57,7 +57,8 @@ func TestMdevMainIsolatesDeveloperEnvironment(t *testing.T) {
 				"XDG_STATE_HOME="+root, "TMPDIR="+root, "MOVIAN_CORE="+coreEnv, "MOVIAN_DEVKIT="+core,
 				"DISPLAY=:999", "WAYLAND_DISPLAY=fixture-wayland", "GLFW_PLATFORM=wayland",
 				"MOVIAN_SDK_CONFIG="+config, "XDG_RUNTIME_DIR="+root,
-				"WAYLAND_SOCKET=9", "XDG_SESSION_TYPE=wayland", "XAUTHORITY="+filepath.Join(root, "xauth"))
+				"WAYLAND_SOCKET=9", "XDG_SESSION_TYPE=wayland", "XAUTHORITY="+filepath.Join(root, "xauth"),
+				"AI_AGENT=fixture", "CLAUDECODE=1", "CODEX_THREAD_ID=fixture", "ORCA_STRUCTURED_SESSION=1")
 			if _, e := os.Stat(marker); !os.IsNotExist(e) {
 				t.Fatalf("fake developer core was launched: %v, %s", e, out)
 			}
@@ -148,7 +149,7 @@ func TestMdevMainFixture(t *testing.T) {
 				t.Errorf("%s not private to this test run", key)
 			}
 		}
-		for _, key := range []string{"MOVIAN_CORE", "MOVIAN_DEVKIT", "MOVIAN_SDK_CONFIG", "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE", "XAUTHORITY", "GLFW_PLATFORM"} {
+		for _, key := range append([]string{"MOVIAN_CORE", "MOVIAN_DEVKIT", "MOVIAN_SDK_CONFIG", "DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_SESSION_TYPE", "XAUTHORITY", "GLFW_PLATFORM"}, agentVariables...) {
 			if _, ok := os.LookupEnv(key); ok {
 				t.Errorf("%s inherited", key)
 			}

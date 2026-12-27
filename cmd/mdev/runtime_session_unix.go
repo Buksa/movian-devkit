@@ -47,19 +47,6 @@ type runtimeControl struct {
 
 func (c runtimeControl) request() string { return "mdev-stop-v1 " + c.Token + "\n" }
 
-func runtimeX11Environment(env []string, display string) []string {
-	result := make([]string, 0, len(env)+2)
-	for _, entry := range env {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
-		case "DISPLAY", "WAYLAND_DISPLAY", "GLFW_PLATFORM":
-			continue
-		}
-		result = append(result, entry)
-	}
-	return append(result, "DISPLAY="+display, "GLFW_PLATFORM=x11")
-}
-
 // A foreground supervisor can signal only its own exec.Cmd. The stop client
 // never reads a PID file or sends a signal.
 func runRuntimeSession(ctx context.Context, args []string, out, errs io.Writer) int {
@@ -143,6 +130,7 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	launchRuntime := f.String("runtime", "", "runtime for an owned launch: c or movian-go (default: selected target, or c)")
 	core := f.String("core", "", "C Movian checkout root, or none for a standalone runtime")
 	display := f.String("display", "", "explicit local X11 display for the owned child (e.g. :98)")
+	allowDesktop := f.Bool("allow-desktop", false, "let an agent start the player on the desktop instead of a private Xvfb")
 	name := f.String("name", "", "named background session")
 	useCollector := f.Bool("gdb-collector", false, "launch the owned named C runtime under optional Linux GDB; inventory: "+lifecycleLocations(lifecycleInventory))
 	gdbPath := f.String("gdb", "", "explicit GDB executable for --gdb-collector")
@@ -215,6 +203,14 @@ func runRuntimeSessionWithReceipt(ctx context.Context, args []string, out, errs 
 	if *display != "" && !x11Display.MatchString(*display) {
 		fmt.Fprintln(errs, "mdev: --display must name a local X11 display (e.g. :98)")
 		return 2
+	}
+	private := map[string]string{f.Arg(0): "START_URL"}
+	for _, spec := range specs {
+		private[spec] = "PLUGIN:GROUP:KEY=VALUE"
+	}
+	var e error
+	if *display, e = playerDisplay(*display, *allowDesktop, private); e != nil {
+		return fail(e)
 	}
 	if explicitRuntime {
 		if *launchRuntime != "c" && *launchRuntime != "movian-go" {
