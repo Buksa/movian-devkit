@@ -71,6 +71,9 @@ func smokeNamedSession(ctx context.Context, a attachOptions, options smokeLaunch
 	if options.display != "" {
 		args = append(args, "--display", options.display)
 	}
+	if options.allowDesktop {
+		args = append(args, "--allow-desktop")
+	}
 	if options.collector {
 		args = append(args, "--gdb-collector")
 		if options.debugger != "" {

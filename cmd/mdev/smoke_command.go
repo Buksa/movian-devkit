@@ -204,6 +204,7 @@ func smokeDefinitions(dirs []string) ([]smokeDef, error) {
 type smokeLaunch struct {
 	core, binary, config, target, runtime string
 	display                               string
+	allowDesktop                          bool
 	collector                             bool
 	debugger                              string
 }
@@ -511,7 +512,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		return code, true
 	}
 	if len(args) < 2 || args[1] == "--help" || args[1] == "-h" {
-		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--core DIR] [--binary FILE | --launch-target NAME] [--runtime c|movian-go] [--display X11] [--allow-ui-actions] [--gdb-collector] [--gdb FILE] [--log-file FILE] [--out-dir DIR] [--json]")
+		fmt.Fprintln(stdout, "Usage: mdev smoke list [--json] [--dir PATH]; mdev smoke run NAME|all (--name SESSION | --config FILE --target NAME) [--core DIR] [--binary FILE | --launch-target NAME] [--runtime c|movian-go] [--display X11] [--allow-desktop] [--allow-ui-actions] [--gdb-collector] [--gdb FILE] [--log-file FILE] [--out-dir DIR] [--json]")
 		if len(args) < 2 {
 			return 2, true
 		}
@@ -539,6 +540,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 		selection.flags(fs, true)
 		fs.StringVar(&launch.display, "display", "", "explicit local X11 display for named auto-start")
+		fs.BoolVar(&launch.allowDesktop, "allow-desktop", false, "let an agent auto-start the player on the desktop")
 		fs.StringVar(&launch.binary, "binary", "", "absolute binary for named auto-start")
 		fs.StringVar(&launch.config, "launch-config", "", "registry for named auto-start")
 		fs.StringVar(&launch.target, "launch-target", "", "registry target for named auto-start")
@@ -656,7 +658,7 @@ func runSmokeCommand(ctx context.Context, args []string, stdout, stderr io.Write
 		}
 	}
 	named := selection.session != ""
-	if !named && (launch.binary != "" || launch.target != "" || launch.config != "" || launch.display != "" || launch.collector || launch.debugger != "") {
+	if !named && (launch.binary != "" || launch.target != "" || launch.config != "" || launch.display != "" || launch.allowDesktop || launch.collector || launch.debugger != "") {
 		return fail(2, errors.New("launch options require --name"))
 	}
 	if launch.config != "" && launch.target == "" {

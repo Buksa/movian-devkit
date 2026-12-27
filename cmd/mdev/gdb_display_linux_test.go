@@ -15,16 +15,21 @@ import (
 func TestGDBOwnedDisplayEnvironment(t *testing.T) {
 	for _, command := range []string{"capture", "s3", "s4"} {
 		t.Run(command, func(t *testing.T) {
-			for _, explicit := range []bool{true, false} {
-				mode := "ambient"
+			for _, mode := range []string{"explicit", "ambient", "agent", "allowed"} {
+				explicit := mode == "explicit"
 				want := ":0\nwayland-0\nwayland\n"
 				if explicit {
-					mode = "explicit"
 					want = ":194\nunset\nx11\n"
 				}
 				t.Run(mode, func(t *testing.T) {
 					ctx, core, binary, debugger := makeCollectorSupervisorFixture(t, "display")
 					t.Setenv("DISPLAY", ":0")
+					if mode == "agent" {
+						t.Setenv("DISPLAY", fakeDesktop(t))
+					}
+					if mode == "agent" || mode == "allowed" {
+						t.Setenv("AI_AGENT", "fixture")
+					}
 					t.Setenv("WAYLAND_DISPLAY", "wayland-0")
 					t.Setenv("GLFW_PLATFORM", "wayland")
 					script, err := os.ReadFile(binary)
@@ -67,6 +72,9 @@ func TestGDBOwnedDisplayEnvironment(t *testing.T) {
 						}
 						args = append(args, "--display", ":194")
 					}
+					if mode == "allowed" {
+						args = append(args, "--allow-desktop")
+					}
 					t.Cleanup(func() {
 						if live, _ := smokeNamedLive("display-test"); live {
 							stop, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -76,6 +84,13 @@ func TestGDBOwnedDisplayEnvironment(t *testing.T) {
 					})
 					var out, errs bytes.Buffer
 					rc := runGDBCommand(ctx, args, &out, &errs)
+					if mode == "agent" {
+						child := filepath.Join(os.Getenv("MDEV_COLLECTOR_FIXTURE"), "child-display")
+						if _, err := os.Stat(child); rc == 0 || !os.IsNotExist(err) || !strings.Contains(errs.String(), "refusing to start a player on the desktop") {
+							t.Fatalf("not refused: %d %v: %s", rc, err, errs.String())
+						}
+						return
+					}
 					if command == "capture" {
 						if rc != 0 {
 							t.Fatalf("fixture capture failed: %d: %s", rc, errs.String())

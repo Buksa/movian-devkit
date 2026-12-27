@@ -15,7 +15,7 @@ import (
 )
 
 func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int {
-	usage := "Usage: mdev gdb scenario s3|s4 --name NEW [--core DIR] [--binary FILE] [--gdb FILE] [--display :N] [--timeout DURATION]" +
+	usage := "Usage: mdev gdb scenario s3|s4 --name NEW [--core DIR] [--binary FILE] [--gdb FILE] [--display :N] [--allow-desktop] [--timeout DURATION]" +
 		"\nCore inventory: " + lifecycleLocations(lifecycleInventory) + "\nS3 plugin: " + lifecycleLocations(lifecycleTestPlugin)
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(out, usage)
@@ -33,6 +33,7 @@ func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int
 	binary := f.String("binary", "", "optional absolute Movian binary")
 	gdb := f.String("gdb", "", "optional absolute Python-enabled GDB")
 	display := f.String("display", "", "explicit local X11 display for the owned child (e.g. :98)")
+	allowDesktop := f.Bool("allow-desktop", false, "let an agent start the player on the desktop instead of a private Xvfb")
 	timeout := f.Duration("timeout", 2*time.Minute, "scenario deadline, including startup (up to 2m)")
 	if err := f.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -69,6 +70,9 @@ func runGDBScenario(ctx context.Context, args []string, out, errs io.Writer) int
 	}
 	if *display != "" {
 		launch = append(launch, "--display", *display)
+	}
+	if *allowDesktop {
+		launch = append(launch, "--allow-desktop")
 	}
 	var plugin string
 	if scenario == "s3" {

@@ -21,7 +21,7 @@ Usage:
   mdev doctor --config FILE --target NAME
   mdev probe (--name NAME | --config FILE --target NAME)
   mdev prop --config FILE --target NAME [--allow-unverified] global/PATH
-  mdev legacy --config FILE --target NAME -- [ARG...]
+  mdev legacy --config FILE --target NAME [--allow-desktop] -- [ARG...]
   mdev core [--core DIR]
   mdev core-doctor [--core DIR]
   mdev run|stop|session [options]
@@ -37,6 +37,9 @@ Runtime controls use an owned --name session or an explicit configured target. d
 configuration without connecting; probe checks read-only HTTP properties.
 prop requires a configured property witness unless --allow-unverified is
 explicitly supplied. Use -h for command options.
+
+An agent may start a player only on a private Xvfb display (--display :N or
+DISPLAY); --allow-desktop lifts this. Nothing changes for a person.
 `
 
 func main() {
@@ -96,7 +99,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var selection attachOptions
 	selection.flags(fs, cmd == "probe")
 	timeout := 5 * time.Second
-	unverified := false
+	unverified, allowDesktop := false, false
+	if cmd == "legacy" {
+		fs.BoolVar(&allowDesktop, "allow-desktop", false, "let an agent's legacy executable open windows on the desktop")
+	}
 	if cmd == "probe" || cmd == "prop" {
 		fs.DurationVar(&timeout, "timeout", timeout, "total HTTP operation deadline (maximum 30s)")
 	}
@@ -157,6 +163,15 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		// the delegated executable is responsible for its own cleanup.
 		p := exec.Command(t.LegacyExecutable, delegateArgs...)
 		p.Stdin, p.Stdout, p.Stderr = stdin, stdout, stderr
+		// mdev cannot tell an attach from a start here, so it takes the
+		// desktop away instead of refusing the command.
+		if agentVariable() != "" && !allowDesktop {
+			display, err := playerDisplay("", false)
+			if err != nil {
+				fmt.Fprintln(stderr, "mdev: an agent runs mdev, so the legacy executable gets no desktop display. If it starts a player:\n"+privateDisplayHint())
+			}
+			p.Env = runtimeX11Environment(p.Environ(), display)
+		}
 		if err := p.Run(); err != nil {
 			var exit *exec.ExitError
 			if errors.As(err, &exit) {
